@@ -80,12 +80,15 @@ class Credential:
 class Settings:
     department: str
     dispatcher_prompt: str
+    department_dir: Path
     providers: dict[str, ProviderConfig]
     roles: dict[str, Role]
     fact_check_role: Role
     quotas: Quotas
     credentials: dict[str, list[Credential]]
     state_dir: Path
+    workspaces_dir: Path  # используется только в coding
+    diaries_dir: Path
 
     @property
     def share_limit(self) -> int:
@@ -189,14 +192,18 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     if sum(q.share_percent for q in quotas.departments.values()) != 100:
         raise RuntimeError("quotas.yaml: share_percent must add up to 100")
 
-    prompt = Path(env.get("DEPARTMENT_DIR", "/department")) / "dispatcher_prompt.md"
+    department_dir = Path(env.get("DEPARTMENT_DIR", "/department"))
+    prompt = department_dir / "dispatcher_prompt.md"
     return Settings(
         department=department,
         dispatcher_prompt=prompt.read_text(encoding="utf-8"),
+        department_dir=department_dir,
         providers=tiers.providers,
         roles={n: r for n, r in tiers.roles.items() if department in r.departments},
         fact_check_role=tiers.roles[FACT_CHECK],
         quotas=quotas,
         credentials=load_credentials(env),
         state_dir=Path(env.get("STATE_DIR", "/state")),
+        workspaces_dir=Path(env.get("WORKSPACES_DIR", "/workspaces")),
+        diaries_dir=Path(env.get("DIARIES_DIR", "/diaries")),
     )

@@ -5,7 +5,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY *.py .
 # Владелец каталогов наследуется новыми named volumes при первом монтировании.
-RUN mkdir -p /data/tmp /state && chown -R 10001:10001 /data /state
+RUN mkdir -p /data/tmp /state /workspaces /diaries \
+  && chown -R 10001:10001 /data /state /workspaces /diaries
 USER 10001:10001
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
   CMD ["python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]

@@ -13,7 +13,13 @@ from fastapi.responses import JSONResponse, StreamingResponse
 app = FastAPI()
 modes: dict[str, str] = {}
 calls: list[dict] = []
-settings = {"verdict": "VERDICT: OK", "tokens": 100}
+DEFAULTS = {
+    "verdict": "VERDICT: OK",  # проверка ответа
+    "facts": "FACTS: CHECKED\n- [OK] mock-lib 1.2 актуальна",  # проверка зависимостей
+    "answer": None,  # текст исполнителя вместо "<провайдер> answer"
+    "tokens": 100,
+}
+settings = dict(DEFAULTS)
 
 
 @app.get("/healthz")
@@ -27,7 +33,7 @@ async def configure(request: Request):
     modes.clear()
     calls.clear()
     modes.update(body.get("modes", {}))
-    settings.update({"verdict": "VERDICT: OK", "tokens": 100})
+    settings.update(DEFAULTS)
     settings.update({k: v for k, v in body.items() if k != "modes"})
     return {}
 
@@ -72,6 +78,10 @@ def failure(api: str, mode: str, secret: str) -> JSONResponse | None:
     return JSONResponse(body, int(mode), headers)
 
 
+def reply(provider: str) -> list[str]:
+    return [settings["answer"]] if settings["answer"] else [f"{provider} ", "answer"]
+
+
 async def pieces(texts: list[str], mode: str):
     for index, text in enumerate(texts):
         if index and mode == "slow":
@@ -100,7 +110,7 @@ async def anthropic(request: Request):
             "content_block_start",
             {"type": "content_block_start", "index": 0, "content_block": block},
         )
-        async for text in pieces(["claude ", "answer"], mode):
+        async for text in pieces(reply("claude"), mode):
             delta = {"type": "text_delta", "text": text}
             yield sse(
                 "content_block_delta", {"type": "content_block_delta", "index": 0, "delta": delta}
@@ -143,7 +153,7 @@ async def openai(request: Request):
             "response.created",
             {"type": "response.created", "sequence_number": 0, "response": response("in_progress")},
         )
-        async for text in pieces(["openai ", "answer"], mode):
+        async for text in pieces(reply("openai"), mode):
             yield sse(
                 "response.output_text.delta",
                 {
@@ -182,8 +192,12 @@ async def gemini(call: str, request: Request):
     mode = begin("gemini", request, body)
     if error := failure("gemini", mode, calls[-1]["secret"]):
         return error
-    checking = "VERDICT" in json.dumps(body.get("systemInstruction", ""))
-    texts = [settings["verdict"]] if checking else ["gemini ", "answer"]
+    system = json.dumps(body.get("systemInstruction", ""))
+    texts = ["gemini ", "answer"]
+    if "VERDICT" in system:
+        texts = [settings["verdict"]]
+    elif "FACTS" in system:
+        texts = [settings["facts"]]
 
     async def events():
         async for text in pieces(texts, mode):

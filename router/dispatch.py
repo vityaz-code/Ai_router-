@@ -88,6 +88,7 @@ class Answer:
 class ChainFailed(Exception):
     def __init__(self, kinds: list[str], retry_after: float | None):
         super().__init__(f"all providers failed: {kinds}")
+        self.kinds = kinds
         self.rejected = bool(kinds) and set(kinds) == {"rejected"}
         self.retry_after = retry_after
 
@@ -232,7 +233,7 @@ class Dispatcher:
             if role_name == FACT_CHECK:
                 source = self._direct_check(prompt, max_tokens, reservation, restartable)
             else:
-                source = self._checked_answer(
+                source = self.checked_answer(
                     self.settings.roles[role_name],
                     prompt,
                     max_tokens,
@@ -246,7 +247,7 @@ class Dispatcher:
         finally:
             self.state.release(reservation)
 
-    async def _checked_answer(
+    async def checked_answer(
         self,
         role: Role,
         prompt: Prompt,
@@ -291,9 +292,18 @@ class Dispatcher:
         if not reservation.fact_check_allowed:
             log.warning("fact check unavailable: quota exhausted")
             return FactCheck("unverified", "quota_exhausted"), None
-        role = self.settings.fact_check_role
         content = f"<question>\n{question}\n</question>\n<answer>\n{answer}\n</answer>"
         prompt = Prompt(ANSWER_CHECK_PROMPT, [{"role": "user", "content": content}])
+        text, finished = await self.ask_fact_checker(prompt, reservation)
+        if text is None:
+            return FactCheck("unverified", "gemini_unavailable"), None
+        return parse_verdict(text), finished
+
+    async def ask_fact_checker(
+        self, prompt: Prompt, reservation: Reservation
+    ) -> tuple[str | None, Finished | None]:
+        """Ответ Gemini целиком или None, если он недоступен."""
+        role = self.settings.fact_check_role
         parts: list[str] = []
         finished = None
         try:
@@ -308,8 +318,8 @@ class Dispatcher:
                         finished = event
         except ChainFailed as exc:
             log.warning("fact check unavailable: %s", exc)
-            return FactCheck("unverified", "gemini_unavailable"), None
-        return parse_verdict("".join(parts)), finished
+            return None, None
+        return "".join(parts), finished
 
     async def _direct_check(
         self, prompt: Prompt, max_tokens: int, reservation: Reservation, restartable: bool
@@ -347,6 +357,21 @@ class Dispatcher:
             yield Started(role.primary)
         yield Text(f"\n\n{UNVERIFIED}" if has_text else UNVERIFIED)
         yield Answer("stop", 0, 0, FactCheck("unverified", reason))
+
+
+async def collect(events: AsyncGenerator[Started | Text | Reset | Answer]):
+    """Ответ без потока: (провайдер, текст, Answer)."""
+    provider, parts, answer = "", [], None
+    async for event in events:
+        if isinstance(event, Started):
+            provider = event.provider
+        elif isinstance(event, Text):
+            parts.append(event.text)
+        elif isinstance(event, Reset):
+            parts.clear()
+        elif isinstance(event, Answer):
+            answer = event
+    return provider, "".join(parts), answer
 
 
 def parse_verdict(text: str) -> FactCheck:

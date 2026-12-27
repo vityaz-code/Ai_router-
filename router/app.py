@@ -17,7 +17,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from dispatch import Answer, ChainFailed, Dispatcher, FactCheck, Reset, StreamBroken
+from coding import coding_router
+from dispatch import Answer, ChainFailed, Dispatcher, FactCheck, StreamBroken, collect
 from providers import Prompt, Started, Text, build_accounts
 from settings import FACT_CHECK, load_settings
 from state import Reservation, State, today
@@ -192,20 +193,6 @@ async def sse(call: Call, first: Started, events: AsyncGenerator[Any]) -> AsyncG
     yield "data: [DONE]\n\n"
 
 
-async def collect(events: AsyncGenerator[Any]) -> tuple[str, str, Answer]:
-    provider, parts, answer = "", [], None
-    async for event in events:
-        if isinstance(event, Started):
-            provider = event.provider
-        elif isinstance(event, Text):
-            parts.append(event.text)
-        elif isinstance(event, Reset):
-            parts.clear()
-        elif isinstance(event, Answer):
-            answer = event
-    return provider, "".join(parts), answer
-
-
 def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
     settings = load_settings(env)
     accounts = build_accounts(settings.credentials)
@@ -222,6 +209,8 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.router_state = state
+    if settings.department == "coding":
+        app.include_router(coding_router(settings, dispatcher, state))
 
     def parse_call(
         body: ChatRequest,

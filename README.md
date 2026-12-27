@@ -1,6 +1,6 @@
-# ai-hub, этап 2
+# ai-hub, этап 3
 
-Три изолированных отдела (coding, study, daily), роутинг в Claude, OpenAI и Gemini с ротацией аккаунтов, обязательный фактчекинг через Gemini, квоты и SSE.
+Три изолированных отдела (coding, study, daily), роутинг в Claude, OpenAI и Gemini с ротацией аккаунтов, обязательный фактчекинг через Gemini, квоты и SSE. У coding есть изолированные проекты, дневники и запуск задач: [departments/coding/README.md](departments/coding/README.md).
 
 ```
 клиент -> 127.0.0.1:8080 gateway -+- coding_net - router-coding - coding_egress -> API провайдеров
@@ -8,7 +8,7 @@
                                   +- daily_net  - router-daily  - daily_egress  -> API провайдеров
 ```
 
-Router - один образ в трёх экземплярах, у каждого свои сети и volumes: `*_data` (у daily - `daily_tmp`, его чистит `cleaner`) и `*_state` (счётчики квоты и cooldown).
+Router - один образ в трёх экземплярах, у каждого свои сети и volumes: `*_data` (у daily - `daily_tmp`, его чистит `cleaner`) и `*_state` (счётчики квоты и cooldown). Только у coding есть ещё `coding_workspaces` и `coding_diaries`.
 
 ## Запуск
 
@@ -23,7 +23,7 @@ done
 docker compose up -d --build --wait
 ```
 
-Обновление с этапа 1: сохрани свой `.env`, добавь в него аккаунты из `.env.example`, строки `PROVIDER_MODE` и `STUB_FAIL_PROVIDERS` удали. Остановка: `docker compose down`; с флагом `-v` удалятся и данные отделов.
+Обновление с этапа 1: сохрани свой `.env`, добавь в него аккаунты из `.env.example`, строки `PROVIDER_MODE` и `STUB_FAIL_PROVIDERS` удали. С этапа 2 на 3 достаточно `docker compose up -d --build --wait`. Остановка: `docker compose down`; с флагом `-v` удалятся и данные отделов.
 
 ## Аккаунты
 
@@ -110,7 +110,8 @@ curl -s http://127.0.0.1:8080/v1/quota -H "Authorization: Bearer $GATEWAY_TOKEN_
 python3 -m venv .venv && .venv/bin/pip install -q -r tests/requirements.txt
 (cd tests && ../.venv/bin/python -m pytest -q)
 
-# Весь стек в Docker с моками: изоляция сетей и volumes, 429, UNVERIFIED, квоты, SSE, cleaner.
+# Весь стек в Docker с моками: изоляция сетей и volumes, 429, UNVERIFIED, квоты, SSE,
+# проекты и дневники coding, cleaner. Нужен Docker 26+.
 # Отдельный проект и порт 18080, рабочий стек и .env не затрагиваются.
 ./tests/e2e.sh
 
@@ -123,5 +124,6 @@ docker compose exec cleaner python ttl_cleaner.py --once
 
 - Изоляция действует между контейнерами. Пользователь самого VPS может обратиться к router по IP контейнера в обход gateway, поэтому shell-доступ к серверу выдавай только доверенным.
 - Исходящий трафик router не ограничен списком хостов.
-- Дневники в `.md` автоматически не пишутся.
+- Router не выполняет команды и не запускает тесты: реальные агенты работают в отдельных контейнерах, см. README отдела coding.
+- Токен coding открывает все проекты отдела. Изолированы задачи друг от друга, а не владельцы токена.
 - Выход разных моделей в квоте весит одинаково: учитываются токены, а не деньги.

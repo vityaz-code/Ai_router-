@@ -13,14 +13,14 @@ x-hardening: &hardening
 x-router: &router
   <<: *hardening
   build: ./router
-  image: ai-hub/router:stage2
+  image: ai-hub/router:stage3
   mem_limit: 384m
 
 services:
   gateway:
     <<: *hardening
     build: ./gateway
-    image: ai-hub/gateway:stage2
+    image: ai-hub/gateway:stage3
     mem_limit: 128m
     ports:
       - "127.0.0.1:8080:8080"
@@ -49,6 +49,8 @@ services:
       - ./config:/config:ro
       - ./departments/coding:/department:ro
       - coding_data:/data
+      - coding_workspaces:/workspaces
+      - coding_diaries:/diaries
       - coding_state:/state
 
   router-study:
@@ -85,7 +87,7 @@ services:
   cleaner:
     <<: *hardening
     build: ./cleaner
-    image: ai-hub/cleaner:stage2
+    image: ai-hub/cleaner:stage3
     mem_limit: 64m
     network_mode: none
     environment:
@@ -110,6 +112,9 @@ networks:
 
 volumes:
   coding_data:
+  # Проекты и дневники: только router-coding.
+  coding_workspaces:
+  coding_diaries:
   study_data:
   daily_tmp:
   # Учёт квот и cooldown (SQLite). Только числа, без текстов запросов и ключей.

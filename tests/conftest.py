@@ -44,8 +44,10 @@ def start_server(args: list[str], port: int, env: dict[str, str], log: Path) -> 
         )
 
 
-def wait_ready(url: str) -> None:
+def wait_ready(url: str, process: subprocess.Popen) -> None:
     for _ in range(300):
+        if process.poll() is not None:
+            raise RuntimeError(f"{url} exited with code {process.returncode}, see its log")
         try:
             if httpx.get(f"{url}/healthz", trust_env=False).status_code == 200:
                 return
@@ -76,7 +78,7 @@ def mock_server(tmp_path_factory):
     args = ["mock_providers:app", "--app-dir", str(ROOT / "tests")]
     process = start_server(args, port, base_env(url), tmp_path_factory.mktemp("mock") / "log")
     try:
-        wait_ready(url)
+        wait_ready(url, process)
         yield Mock(url)
     finally:
         process.terminate()

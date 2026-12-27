@@ -69,6 +69,40 @@ SHARED=$(docker inspect $(dc ps -q router-coding router-study router-daily) \
   --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' | grep . | sort | uniq -d)
 if [ -z "$SHARED" ]; then echo "ok    у отделов нет общих volumes"; else echo "FAIL  общие volumes: $SHARED"; FAILED=1; fi
 
+coding() {  # coding ОТДЕЛ ПУТЬ [опции curl]
+  local token="GATEWAY_TOKEN_${1^^}"
+  curl -s -i --max-time 60 "$URL/v1/coding/$2" -H "Authorization: Bearer ${!token}" \
+    -H "Content-Type: application/json" "${@:3}"
+}
+mock '{}'
+check "study в /v1/coding: 403" 'HTTP/1.1 403' "$(coding study projects)"
+check "daily в /v1/coding: 403" 'HTTP/1.1 403' "$(coding daily tasks -d '{"project":"project-a","goal":"x"}')"
+for p in project-a project-b; do check "создан $p" 'HTTP/1.1 201' "$(coding coding projects -d "{\"name\":\"$p\"}")"; done
+dc exec -T router-coding sh -c 'echo SECRET-B > /workspaces/project-b/secret.txt'
+check "path traversal в project-b: 400" 'HTTP/1.1 400' \
+  "$(coding coding tasks -d '{"project":"project-a","goal":"x","files":["../project-b/secret.txt"]}')"
+# Предыдущие шаги отправили claude в cooldown, здесь он снова нужен.
+dc exec -T router-coding python -c 'import sqlite3
+sqlite3.connect("/state/router.sqlite3", autocommit=True).execute("DELETE FROM cooldowns")'
+check "задача: Claude" '"provider":"claude"' \
+  "$(coding coding tasks -d '{"project":"project-a","task_id":"t1","goal":"цель"}')"
+mock '{"modes": {"anthropic": "429", "gemini": "500"}}'
+check "задача: 429 -> openai-codex" '"provider":"openai-codex"' \
+  "$(coding coding tasks -d '{"project":"project-a","task_id":"t1"}')"
+DIARY=$(coding coding diaries/t1)
+check "дневник: оба исполнителя" 'claude недоступен \(rate_limit\), задачу принимает openai-codex' "$DIARY"
+check "дневник: [UNVERIFIED]" '\[UNVERIFIED\] фактчекинг недоступен' "$DIARY"
+MOUNTS=$(docker inspect $(dc ps -q) --format '{{.Name}} {{range .Mounts}}{{.Name}} {{end}}' | grep -E 'coding_(workspaces|diaries)')
+if [ "$(wc -l <<<"$MOUNTS")" = 1 ] && grep -q router-coding <<<"$MOUNTS"; then
+  echo "ok    проекты и дневники смонтированы только в router-coding"
+else echo "FAIL  проекты и дневники видят: $MOUNTS"; FAILED=1; fi
+# Так запускается внешний агент (departments/coding/README.md): ему виден один проект.
+AGENT=$(docker run --rm --network none --entrypoint sh -w /workspace \
+  --mount type=volume,src=ai-hub-test_coding_workspaces,dst=/workspace,volume-subpath=project-a,volume-nocopy \
+  ai-hub/router:stage3 -c 'touch mine && ls; cat ../project-b/secret.txt /workspace/../project-b/secret.txt' 2>&1 || true)
+check "агент пишет в свой проект" '^mine$' "$AGENT"
+if grep -q SECRET-B <<<"$AGENT"; then echo "FAIL  агент читает project-b"; FAILED=1; else echo "ok    агент не видит project-b"; fi
+
 dc exec -T router-daily sh -c "touch -d '2 days ago' /data/tmp/old.txt; touch /data/tmp/new.txt"
 check "cleaner удаляет старое" "removed file '/data/tmp/old.txt'" "$(dc exec -T cleaner python ttl_cleaner.py --once)"
 check "cleaner не трогает свежее" '^new.txt$' "$(dc exec -T router-daily ls /data/tmp)"

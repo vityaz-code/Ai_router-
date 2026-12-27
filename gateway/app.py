@@ -13,6 +13,7 @@ import hmac
 import json
 import logging
 import os
+import re
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -27,7 +28,18 @@ DEPARTMENTS = ("coding", "study", "daily")
 MIN_TOKEN_LENGTH = 32
 MAX_BODY_BYTES = 1024 * 1024
 FORWARDED_REQUEST_HEADERS = ("x-role", "x-fact-check")
-FORWARDED_RESPONSE_HEADERS = ("x-fact-check", "retry-after", "cache-control", "x-accel-buffering")
+FORWARDED_RESPONSE_HEADERS = (
+    "x-fact-check",
+    "x-task-id",
+    "retry-after",
+    "cache-control",
+    "x-accel-buffering",
+)
+# Явный список: путь клиента не должен привести к /internal/* или чужому маршруту.
+CODING_PATHS = re.compile(
+    r"projects|tasks|diaries|diaries/[A-Za-z0-9][A-Za-z0-9_-]{0,63}(/entries)?"
+)
+TASK_TIMEOUT = 1800  # задача - это до трёх последовательных вызовов моделей
 
 log = logging.getLogger("uvicorn.error")
 
@@ -165,7 +177,9 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
             # Расход неизвестен: считаем долю отдела занятой целиком.
             return burst.shares[department]
 
-    async def reserve(department: str, body: bytes, headers: dict[str, str]) -> httpx.Response:
+    async def reserve(
+        department: str, body: bytes, headers: dict[str, str], path: str = "/internal/reserve"
+    ) -> httpx.Response:
         async with burst.lock:
             others = [d for d in DEPARTMENTS if d != department]
             committed = dict(zip(others, await asyncio.gather(*map(committed_tokens, others))))
@@ -173,7 +187,7 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
             return await send(
                 "POST",
                 department,
-                "/internal/reserve",
+                path,
                 content=body,
                 headers={**headers, "X-Quota-Ceiling": ceiling},
                 timeout=5,
@@ -223,6 +237,41 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
             await upstream.aclose()
         return Response(
             content, upstream.status_code, response_headers(upstream), media_type=content_type
+        )
+
+    @app.api_route("/v1/coding/{path:path}", methods=["GET", "POST"])
+    async def coding(path: str, request: Request):
+        """Проекты, дневники и задачи: только для токена coding."""
+        department = authenticate(request, tokens)
+        if department != "coding":
+            raise HTTPException(403, "this API is only available to the coding department")
+        if not CODING_PATHS.fullmatch(path):
+            raise HTTPException(404, "not found")
+        body = await read_body(request)
+        headers = {"Content-Type": "application/json", "X-Department": department}
+        timeout = 30
+        if path == "tasks" and request.method == "POST":
+            timeout = httpx.Timeout(TASK_TIMEOUT, connect=5)
+            if burst.enabled:
+                reserved = await reserve(department, body, headers, "/internal/coding/reserve")
+                if reserved.status_code != 200:
+                    return Response(
+                        reserved.content, reserved.status_code, media_type="application/json"
+                    )
+                headers["X-Reservation"] = reserved.json()["reservation"]
+        upstream = await send(
+            request.method,
+            department,
+            f"/v1/coding/{path}",
+            content=body,
+            headers=headers,
+            timeout=timeout,
+        )
+        return Response(
+            upstream.content,
+            upstream.status_code,
+            response_headers(upstream),
+            media_type=upstream.headers.get("content-type"),
         )
 
     return app

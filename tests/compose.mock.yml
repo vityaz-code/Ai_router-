@@ -12,7 +12,7 @@ services:
   router-study: {environment: *mock-urls}
   router-daily: {environment: *mock-urls}
   mock:
-    image: ai-hub/router:stage2
+    image: ai-hub/router:stage3
     command: [uvicorn, "mock_providers:app", --app-dir, /mock, --host, 0.0.0.0, --port, "9000"]
     healthcheck: {disable: true}
     volumes:

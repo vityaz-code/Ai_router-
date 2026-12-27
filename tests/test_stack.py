@@ -56,6 +56,10 @@ def make_stack(mock, config_dir, tmp_path):
                     "STATE_DIR": str(state),
                 }
             )
+            if department == "coding":
+                for name in ("workspaces", "diaries"):
+                    (tmp_path / name).mkdir()
+                    router_env[f"{name.upper()}_DIR"] = str(tmp_path / name)
             args = ["--factory", "app:create_app", "--app-dir", str(ROOT / "router")]
             processes[department] = start_server(
                 args, port, router_env, tmp_path / f"{department}.log"
@@ -69,8 +73,8 @@ def make_stack(mock, config_dir, tmp_path):
         processes["gateway"] = start_server(
             args, gateway_port, gateway_env, tmp_path / "gateway.log"
         )
-        for port in (*ports.values(), gateway_port):
-            wait_ready(f"http://127.0.0.1:{port}")
+        for name, port in (*ports.items(), ("gateway", gateway_port)):
+            wait_ready(f"http://127.0.0.1:{port}", processes[name])
         return Stack(f"http://127.0.0.1:{gateway_port}", tmp_path, processes)
 
     yield make
@@ -185,3 +189,59 @@ def test_burst_is_atomic_and_safe_when_router_is_down(make_stack, mock):
     stack.processes["daily"].kill()
     stack.processes["daily"].wait()
     assert stack.ask("coding", max_tokens=16).status_code in {200, 429}
+
+
+def test_coding_api_is_closed_to_other_departments(make_stack):
+    stack = make_stack()
+    requests = [
+        ("GET", "projects", None),
+        ("POST", "projects", {"name": "project-a"}),
+        ("GET", "diaries", None),
+        ("GET", "diaries/task-1", None),
+        ("POST", "diaries/task-1/entries", {"section": "done", "author": "x", "text": "x"}),
+        ("POST", "tasks", {"project": "project-a", "goal": "x"}),
+        ("GET", "unknown", None),
+    ]
+    for method, path, body in requests:
+        url = f"/v1/coding/{path}"
+        for department in ("study", "daily"):
+            response = stack.client.request(
+                method, url, json=body, headers=stack.headers(department)
+            )
+            assert response.status_code == 403, (department, method, path)
+        assert stack.client.request(method, url, json=body).status_code == 401
+    assert list((stack.tmp_path / "workspaces").iterdir()) == []
+
+    # Путь не выводит за пределы разрешённых маршрутов даже с токеном coding
+    for path in ("..%2f..%2finternal%2fquota", "%2e%2e/%2e%2e/internal/quota", "diaries/..%2fx"):
+        response = stack.client.get(f"/v1/coding/{path}", headers=stack.headers("coding"))
+        assert response.status_code == 404, path
+
+
+@pytest.mark.parametrize("burst", [False, True])
+def test_task_through_gateway(make_stack, mock, burst):
+    stack = make_stack(budget=1_000_000, burst=burst)
+    headers = stack.headers("coding")
+
+    def post(path, **body):
+        return stack.client.post(f"/v1/coding/{path}", json=body, headers=headers)
+
+    assert post("projects", name="project-a").status_code == 201
+    mock.set({"anthropic": "429"})
+    response = post("tasks", project="project-a", task_id="task-1", goal="Добавить кэш")
+    assert response.status_code == 200, response.text
+    assert response.json()["provider"] == "openai-codex"
+    assert response.headers["x-fact-check"] == "verified"
+    diary = stack.client.get("/v1/coding/diaries/task-1", headers=headers)
+    assert diary.headers["content-type"].startswith("text/markdown")
+    assert "mock-lib 1.2 актуальна" in diary.text
+    quota = stack.quota("coding")
+    assert quota["used_tokens"] == 300  # зависимости, исполнитель, проверка ответа
+    assert quota["reserved_tokens"] == 0
+
+    mock.set({"anthropic": "429", "openai": "429"})
+    response = post("tasks", project="project-a", task_id="task-1")
+    assert response.status_code == 503
+    assert response.headers["x-task-id"] == "task-1"
+    assert int(response.headers["retry-after"]) > 0
+    assert stack.quota("coding")["reserved_tokens"] == 0
