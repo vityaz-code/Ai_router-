@@ -76,7 +76,7 @@ def main() -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout
     )
-    root = Path(os.environ.get("TARGET_DIR", "/daily_tmp")).resolve()
+    root = Path(os.environ.get("TARGET_DIR", "/data/tmp")).resolve()
     ttl = positive_int("TTL_SECONDS", 86400)
     interval = positive_int("CLEAN_INTERVAL_SECONDS", 300)
     if root == Path("/") or not root.is_dir():

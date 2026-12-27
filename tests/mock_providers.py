@@ -1,0 +1,217 @@
+"""Мок API OpenAI, Anthropic и Gemini: те же пути и форматы SSE, что у настоящих.
+
+Поведение задаёт POST /_mock: {"modes": {цель: режим}}, где цель - API или секрет аккаунта.
+Режимы: ok, 429, 500, 401, 400, cut (обрыв после части текста), slow (пауза между кусками).
+"""
+
+import asyncio
+import json
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+app = FastAPI()
+modes: dict[str, str] = {}
+calls: list[dict] = []
+settings = {"verdict": "VERDICT: OK", "tokens": 100}
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"status": "ok"}
+
+
+@app.post("/_mock")
+async def configure(request: Request):
+    body = await request.json()
+    modes.clear()
+    calls.clear()
+    modes.update(body.get("modes", {}))
+    settings.update({"verdict": "VERDICT: OK", "tokens": 100})
+    settings.update({k: v for k, v in body.items() if k != "modes"})
+    return {}
+
+
+@app.get("/_mock")
+async def recorded():
+    return calls
+
+
+def sse(event: str | None, data: dict) -> str:
+    return (f"event: {event}\n" if event else "") + f"data: {json.dumps(data)}\n\n"
+
+
+def begin(api: str, request: Request, body: dict) -> str:
+    secret = request.headers.get("x-goog-api-key") or request.headers.get(
+        "authorization", ""
+    ).removeprefix("Bearer ")
+    project = request.headers.get("x-goog-user-project")
+    calls.append({"api": api, "secret": secret, "project": project, "body": body})
+    return modes.get(secret) or modes.get(api, "ok")
+
+
+def failure(api: str, mode: str, secret: str) -> JSONResponse | None:
+    if mode not in {"429", "500", "401", "400"}:
+        return None
+    # Как и настоящие API, повторяет ключ в тексте ошибки: в логи он попасть не должен.
+    message = f"mock failure for key {secret}"
+    if api == "anthropic":
+        kind = {"429": "rate_limit_error", "401": "authentication_error"}.get(mode, "api_error")
+        body = {"type": "error", "error": {"type": kind, "message": message}}
+    elif api == "openai":
+        body = {"error": {"type": "error", "code": f"mock_{mode}", "message": message}}
+    else:
+        status = {"429": "RESOURCE_EXHAUSTED", "500": "INTERNAL"}.get(mode, "INVALID_ARGUMENT")
+        details = [{"@type": "RetryInfo", "retryDelay": "40s"}] if mode == "429" else []
+        if mode == "401":  # Gemini сообщает о плохом ключе статусом 400
+            details, mode = [{"@type": "ErrorInfo", "reason": "API_KEY_INVALID"}], "400"
+        body = {
+            "error": {"code": int(mode), "status": status, "message": message, "details": details}
+        }
+    headers = {"retry-after": "30"} if mode == "429" and api != "gemini" else {}
+    return JSONResponse(body, int(mode), headers)
+
+
+async def pieces(texts: list[str], mode: str):
+    for index, text in enumerate(texts):
+        if index and mode == "slow":
+            await asyncio.sleep(1)
+        yield text
+        if mode == "cut":
+            return
+
+
+@app.post("/v1/messages")
+async def anthropic(request: Request):
+    body = await request.json()
+    mode = begin("anthropic", request, body)
+    if error := failure("anthropic", mode, calls[-1]["secret"]):
+        return error
+
+    async def events():
+        message = {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": body["model"],
+            "content": [], "stop_reason": None, "stop_sequence": None,
+            "usage": {"input_tokens": settings["tokens"] // 2, "output_tokens": 1},
+        }  # fmt: skip
+        yield sse("message_start", {"type": "message_start", "message": message})
+        block = {"type": "text", "text": ""}
+        yield sse(
+            "content_block_start",
+            {"type": "content_block_start", "index": 0, "content_block": block},
+        )
+        async for text in pieces(["claude ", "answer"], mode):
+            delta = {"type": "text_delta", "text": text}
+            yield sse(
+                "content_block_delta", {"type": "content_block_delta", "index": 0, "delta": delta}
+            )
+        if mode == "cut":
+            error = {"type": "overloaded_error", "message": "mock"}
+            yield sse("error", {"type": "error", "error": error})
+            return
+        yield sse("content_block_stop", {"type": "content_block_stop", "index": 0})
+        yield sse(
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                "usage": {"output_tokens": settings["tokens"] - settings["tokens"] // 2},
+            },
+        )
+        yield sse("message_stop", {"type": "message_stop"})
+
+    return StreamingResponse(events(), media_type="text/event-stream")
+
+
+@app.post("/v1/responses")
+async def openai(request: Request):
+    body = await request.json()
+    mode = begin("openai", request, body)
+    if error := failure("openai", mode, calls[-1]["secret"]):
+        return error
+
+    def response(status: str, usage: dict | None = None) -> dict:
+        return {
+            "id": "resp_1", "object": "response", "created_at": 1, "status": status,
+            "model": body["model"], "output": [], "parallel_tool_calls": True,
+            "tool_choice": "auto", "tools": [], "error": None, "incomplete_details": None,
+            "usage": usage,
+        }  # fmt: skip
+
+    async def events():
+        yield sse(
+            "response.created",
+            {"type": "response.created", "sequence_number": 0, "response": response("in_progress")},
+        )
+        async for text in pieces(["openai ", "answer"], mode):
+            yield sse(
+                "response.output_text.delta",
+                {
+                    "type": "response.output_text.delta",
+                    "sequence_number": 1,
+                    "item_id": "m",
+                    "output_index": 0,
+                    "content_index": 0,
+                    "delta": text,
+                    "logprobs": [],
+                },  # fmt: skip
+            )
+        if mode == "cut":
+            return
+        half = settings["tokens"] // 2
+        usage = {
+            "input_tokens": half, "output_tokens": settings["tokens"] - half,
+            "total_tokens": settings["tokens"], "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens_details": {"reasoning_tokens": 0},
+        }  # fmt: skip
+        yield sse(
+            "response.completed",
+            {
+                "type": "response.completed",
+                "sequence_number": 2,
+                "response": response("completed", usage),
+            },
+        )
+
+    return StreamingResponse(events(), media_type="text/event-stream")
+
+
+@app.post("/v1/models/{call}")
+async def gemini(call: str, request: Request):
+    body = await request.json()
+    mode = begin("gemini", request, body)
+    if error := failure("gemini", mode, calls[-1]["secret"]):
+        return error
+    checking = "VERDICT" in json.dumps(body.get("systemInstruction", ""))
+    texts = [settings["verdict"]] if checking else ["gemini ", "answer"]
+
+    async def events():
+        async for text in pieces(texts, mode):
+            yield sse(
+                None, {"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}}]}
+            )
+        if mode == "cut":
+            return
+        half = settings["tokens"] // 2
+        usage = {"promptTokenCount": half, "totalTokenCount": settings["tokens"]}
+        yield sse(
+            None,
+            {
+                "candidates": [{"content": {"role": "model", "parts": []}, "finishReason": "STOP"}],
+                "usageMetadata": usage,
+            },
+        )
+
+    return StreamingResponse(events(), media_type="text/event-stream")
+
+
+@app.post("/token")
+async def google_token(request: Request):
+    form = (await request.body()).decode()
+    calls.append({"api": "oauth", "secret": "", "body": form})
+    return {"access_token": "mock-access-token", "expires_in": 3600, "token_type": "Bearer"}
+
+
+@app.post("/token-revoked")
+async def revoked_token():
+    return JSONResponse({"error": "invalid_grant", "error_description": "mock"}, 400)

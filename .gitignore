@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 departments/daily/tmp/*
 !departments/daily/tmp/.gitkeep
+.venv/

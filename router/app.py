@@ -1,168 +1,344 @@
-"""Router одного отдела: X-Role -> провайдер по config/routing_tiers.yaml."""
+"""Router одного отдела: OpenAI-совместимый /v1/chat/completions, выбор провайдера по X-Role."""
 
+import asyncio
+import json
 import logging
+import math
 import os
 import time
 import uuid
-from pathlib import Path
-from typing import Annotated, Any, Protocol
+from collections.abc import AsyncGenerator, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal
 
-import yaml
-from fastapi import FastAPI, Header, HTTPException
+import anyio
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-DEPARTMENTS = {"coding", "study", "daily"}
-CONFIG_DIR = Path(os.environ.get("CONFIG_DIR", "/config"))
-DEPARTMENT_DIR = Path(os.environ.get("DEPARTMENT_DIR", "/department"))
+from dispatch import Answer, ChainFailed, Dispatcher, FactCheck, Reset, StreamBroken
+from providers import Prompt, Started, Text, build_accounts
+from settings import FACT_CHECK, load_settings
+from state import Reservation, State, today
+
+KEEPALIVE_SECONDS = 15
+UNSUPPORTED = ("tools", "tool_choice", "functions", "function_call", "response_format", "audio")
 
 log = logging.getLogger("uvicorn.error")
 
 
-# --- Провайдеры ---------------------------------------------------------------
-
-
-class ProviderUnavailable(Exception):
-    """Провайдер не ответил: router пробует следующий из fallback."""
-
-
-class ProviderAdapter(Protocol):
-    async def complete(self, messages: list[dict[str, Any]]) -> str: ...
-
-
-class StubAdapter:
-    def __init__(self, provider: str, fail: bool):
-        self.provider = provider
-        self.fail = fail
-
-    async def complete(self, messages: list[dict[str, Any]]) -> str:
-        if self.fail:
-            raise ProviderUnavailable("simulated by STUB_FAIL_PROVIDERS")
-        return f"[stub:{self.provider}] received {len(messages)} message(s)"
-
-
-def build_adapter(provider: str) -> ProviderAdapter:
-    """Точка подключения реальных адаптеров на следующих этапах."""
-    mode = os.environ.get("PROVIDER_MODE") or "stub"
-    if mode != "stub":
-        raise RuntimeError(f"PROVIDER_MODE={mode!r} is not implemented, only 'stub'")
-    failing = {p.strip() for p in os.environ.get("STUB_FAIL_PROVIDERS", "").split(",")}
-    return StubAdapter(provider, provider in failing)
-
-
-# --- Конфигурация: ошибка в ней останавливает запуск ---------------------------
-
-
-class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class Role(StrictModel):
-    primary: str
-    fallback: list[str] = []
-    departments: set[str]
-
-
-class RoutingTiers(StrictModel):
-    version: int
-    roles: dict[str, Role]
-
-
-class DepartmentQuota(StrictModel):
-    share_percent: int = Field(ge=0, le=100)
-
-
-class Quotas(StrictModel):
-    version: int
-    departments: dict[str, DepartmentQuota]
-
-
-def load_yaml(name: str) -> Any:
-    return yaml.safe_load((CONFIG_DIR / name).read_text(encoding="utf-8"))
-
-
-DEPARTMENT = os.environ["DEPARTMENT"]
-if DEPARTMENT not in DEPARTMENTS:
-    raise RuntimeError(f"unknown DEPARTMENT: {DEPARTMENT!r}")
-
-tiers = RoutingTiers.model_validate(load_yaml("routing_tiers.yaml"))
-for role_name, role in tiers.roles.items():
-    if unknown := role.departments - DEPARTMENTS:
-        raise RuntimeError(f"routing_tiers.yaml: {role_name}: unknown departments {unknown}")
-
-quotas = Quotas.model_validate(load_yaml("quotas.yaml"))
-if set(quotas.departments) != DEPARTMENTS:
-    raise RuntimeError("quotas.yaml must list exactly: coding, study, daily")
-if sum(q.share_percent for q in quotas.departments.values()) != 100:
-    raise RuntimeError("quotas.yaml: share_percent must add up to 100")
-
-ROLES = {name: role for name, role in tiers.roles.items() if DEPARTMENT in role.departments}
-ADAPTERS = {p: build_adapter(p) for role in ROLES.values() for p in (role.primary, *role.fallback)}
-DISPATCHER_PROMPT = (DEPARTMENT_DIR / "dispatcher_prompt.md").read_text(encoding="utf-8")
-
-
-# --- API ----------------------------------------------------------------------
+class TextPart(BaseModel):
+    type: Literal["text"]
+    text: str
 
 
 class Message(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    role: str
-    content: str | list[dict[str, Any]] | None = None
+    role: Literal["system", "developer", "user", "assistant"]
+    content: str | list[TextPart]
+
+    @property
+    def text(self) -> str:
+        if isinstance(self.content, str):
+            return self.content
+        return "".join(part.text for part in self.content)
+
+
+class StreamOptions(BaseModel):
+    include_usage: bool = False
 
 
 class ChatRequest(BaseModel):
-    # Прочие поля OpenAI-контракта принимаются, но stub их не использует.
-    # model игнорируется: провайдера выбирает роль, а не клиент.
+    # model и параметры сэмплинга (temperature и т.п.) принимаются, но не используются:
+    # модель выбирает роль, а новые модели сэмплинг не поддерживают.
     model_config = ConfigDict(extra="allow")
     messages: list[Message] = Field(min_length=1)
     stream: bool = False
+    stream_options: StreamOptions | None = None
+    max_tokens: int | None = Field(default=None, ge=16)
+    max_completion_tokens: int | None = Field(default=None, ge=16)
+    n: Literal[1] | None = None
 
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+@dataclass
+class Call:
+    role: str
+    prompt: Prompt
+    max_tokens: int
+    check: bool
+    stream: bool
+    include_usage: bool
 
 
-@app.get("/healthz")
-async def healthz():
-    return {"status": "ok", "service": "router", "department": DEPARTMENT}
+class EventStream(StreamingResponse):
+    """SSE, который закрывает генератор и при отключении клиента: иначе завис бы резерв квоты."""
 
+    def __init__(self, content: AsyncGenerator[str], headers: dict[str, str]):
+        super().__init__(
+            content,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **headers},
+        )
 
-@app.post("/v1/chat/completions")
-async def chat_completions(
-    body: ChatRequest,
-    x_department: Annotated[str | None, Header()] = None,
-    x_role: Annotated[str | None, Header()] = None,
-):
-    if x_department != DEPARTMENT:
-        raise HTTPException(403, "wrong department")
-    if x_role is None:
-        raise HTTPException(400, f"X-Role header is required, one of: {sorted(ROLES)}")
-    if x_role not in ROLES:
-        raise HTTPException(403, f"role is not available here, use one of: {sorted(ROLES)}")
-    if body.stream:
-        raise HTTPException(400, "stream=true is not supported yet")
-
-    messages = [{"role": "system", "content": DISPATCHER_PROMPT}]
-    messages += [m.model_dump(exclude_unset=True) for m in body.messages]
-
-    role = ROLES[x_role]
-    for provider in (role.primary, *role.fallback):
+    async def __call__(self, scope, receive, send) -> None:
         try:
-            text = await ADAPTERS[provider].complete(messages)
-        except ProviderUnavailable as exc:
-            log.warning("role=%s provider=%s unavailable: %s", x_role, provider, exc)
-            continue
-        log.info("role=%s provider=%s ok", x_role, provider)
-        return {
-            "id": f"chatcmpl-{uuid.uuid4().hex}",
-            "object": "chat.completion",
-            "created": int(time.time()),
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.body_iterator.aclose()
+
+
+async def with_keepalive(source: AsyncGenerator[Any], seconds: float) -> AsyncGenerator[Any]:
+    """Повторяет source и выдаёт None, если событий нет дольше seconds."""
+    end = object()
+
+    async def advance() -> Any:
+        return await anext(source, end)
+
+    task = None
+    try:
+        while True:
+            task = task or asyncio.create_task(advance())
+            done, _ = await asyncio.wait({task}, timeout=seconds)
+            if not done:
+                yield None
+                continue
+            event, task = task.result(), None
+            if event is end:
+                return
+            yield event
+    finally:
+        with anyio.CancelScope(shield=True):
+            if task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await source.aclose()
+
+
+def fact_check_field(result: FactCheck) -> dict[str, Any]:
+    return {
+        "status": result.status,
+        "provider": "gemini",
+        "reason": result.reason,
+        "notes": result.notes,
+    }
+
+
+def usage_field(answer: Answer) -> dict[str, int]:
+    return {
+        "prompt_tokens": answer.prompt_tokens,
+        "completion_tokens": answer.completion_tokens,
+        "total_tokens": answer.prompt_tokens + answer.completion_tokens,
+    }
+
+
+def chain_error(exc: ChainFailed) -> HTTPException:
+    if exc.rejected:
+        return HTTPException(400, "every provider for this role rejected the request")
+    headers = {"Retry-After": str(math.ceil(exc.retry_after))} if exc.retry_after else None
+    return HTTPException(503, "all providers for this role are unavailable", headers)
+
+
+async def sse(call: Call, first: Started, events: AsyncGenerator[Any]) -> AsyncGenerator[str]:
+    completion_id, created = f"chatcmpl-{uuid.uuid4().hex}", int(time.time())
+    provider = first.provider
+    opened = False
+
+    def chunk(delta: dict[str, str], finish: str | None = None, **extra: Any) -> str:
+        body = {
+            "id": completion_id,
+            "object": "chat.completion.chunk",
+            "created": created,
             "model": provider,
-            "choices": [
-                {
-                    "index": 0,
-                    "message": {"role": "assistant", "content": text},
-                    "finish_reason": "stop",
-                }
-            ],
-            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+            **extra,
         }
-    raise HTTPException(503, "all providers for this role are unavailable")
+        return f"data: {json.dumps(body, ensure_ascii=False)}\n\n"
+
+    def error(message: str) -> str:
+        body = {"error": {"message": message, "type": "upstream_error", "code": "provider_failed"}}
+        return f"data: {json.dumps(body)}\n\n"
+
+    source = with_keepalive(events, KEEPALIVE_SECONDS)
+    try:
+        yield ": started\n\n"
+        async for event in source:
+            if event is None:
+                yield ": keepalive\n\n"
+            elif isinstance(event, Started):
+                provider = event.provider  # fallback до первого текста клиенту не виден
+            elif isinstance(event, Text):
+                role = {} if opened else {"role": "assistant"}
+                opened = True
+                yield chunk({**role, "content": event.text})
+            elif isinstance(event, Answer):
+                yield chunk(
+                    {} if opened else {"role": "assistant", "content": ""},
+                    event.finish_reason,
+                    fact_check=fact_check_field(event.fact_check),
+                )
+                if call.include_usage:
+                    yield chunk({}, choices=[], usage=usage_field(event))
+    except StreamBroken:
+        yield error("provider failed in the middle of the answer, the text above is incomplete")
+    except ChainFailed as exc:
+        yield error(chain_error(exc).detail)
+    except Exception as exc:
+        log.error("stream failed: %s", type(exc).__name__)
+        yield error("internal router error")
+    finally:
+        with anyio.CancelScope(shield=True):
+            await source.aclose()
+    yield "data: [DONE]\n\n"
+
+
+async def collect(events: AsyncGenerator[Any]) -> tuple[str, str, Answer]:
+    provider, parts, answer = "", [], None
+    async for event in events:
+        if isinstance(event, Started):
+            provider = event.provider
+        elif isinstance(event, Text):
+            parts.append(event.text)
+        elif isinstance(event, Reset):
+            parts.clear()
+        elif isinstance(event, Answer):
+            answer = event
+    return provider, "".join(parts), answer
+
+
+def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
+    settings = load_settings(env)
+    accounts = build_accounts(settings.credentials)
+    state = State(settings.state_dir)
+    dispatcher = Dispatcher(settings, state, accounts)
+    burst = settings.quotas.burst.enabled
+    for api, items in accounts.items():
+        log.info("%s accounts: %s", api, [a.label for a in items] or "none")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        yield
+        state.close()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.router_state = state
+
+    def parse_call(
+        body: ChatRequest,
+        x_department: Annotated[str | None, Header()] = None,
+        x_role: Annotated[str | None, Header()] = None,
+        x_fact_check: Annotated[str | None, Header()] = None,
+    ) -> Call:
+        if x_department != settings.department:
+            raise HTTPException(403, "wrong department")
+        if x_role is None:
+            raise HTTPException(400, f"X-Role header is required, one of: {sorted(settings.roles)}")
+        if x_role not in settings.roles:
+            raise HTTPException(
+                403, f"role is not available here, use one of: {sorted(settings.roles)}"
+            )
+        if used := [name for name in UNSUPPORTED if (body.model_extra or {}).get(name)]:
+            raise HTTPException(400, f"not supported by this router: {used}")
+        if body.messages[-1].role != "user":
+            raise HTTPException(400, "the last message must have role 'user'")
+
+        role = settings.roles[x_role]
+        system = [settings.dispatcher_prompt]
+        system += [m.text for m in body.messages if m.role in {"system", "developer"}]
+        dialog = [
+            {"role": m.role, "content": m.text}
+            for m in body.messages
+            if m.role in {"user", "assistant"}
+        ]
+        if any(not m["content"].strip() for m in dialog):
+            raise HTTPException(400, "messages must not be empty")
+        limits = (body.max_tokens, body.max_completion_tokens, role.max_output_tokens)
+        return Call(
+            role=x_role,
+            prompt=Prompt("\n\n".join(system), dialog),
+            max_tokens=min(limit for limit in limits if limit is not None),
+            check=x_role != FACT_CHECK
+            and (role.fact_check == "required" or (x_fact_check or "").lower() == "true"),
+            stream=body.stream,
+            include_usage=bool(body.stream_options and body.stream_options.include_usage),
+        )
+
+    def reserve(call: Call, ceiling: int) -> Reservation:
+        return dispatcher.reserve(call.role, call.prompt, call.max_tokens, call.check, ceiling)
+
+    @app.get("/healthz")
+    async def healthz():
+        return {"status": "ok", "service": "router", "department": settings.department}
+
+    @app.get("/internal/quota")
+    async def quota():
+        return {
+            "department": settings.department,
+            "day": today(),
+            "share_percent": settings.quotas.departments[settings.department].share_percent,
+            "share_tokens": settings.share_limit,
+            "used_tokens": state.used(),
+            "reserved_tokens": state.reserved(),
+            "used_by_provider": state.used_by_provider(),
+            "burst_enabled": burst,
+        }
+
+    @app.post("/internal/reserve")
+    async def reserve_for_burst(
+        call: Annotated[Call, Depends(parse_call)],
+        x_quota_ceiling: Annotated[int, Header()],
+    ):
+        """Только для gateway: потолок с учётом свободного остатка других отделов."""
+        return {"reservation": state.park(reserve(call, x_quota_ceiling))}
+
+    @app.post("/v1/chat/completions")
+    async def chat_completions(
+        request: Request,
+        call: Annotated[Call, Depends(parse_call)],
+        x_reservation: Annotated[str | None, Header()] = None,
+    ):
+        if burst:
+            reservation = state.claim(x_reservation or "")
+            if reservation is None:
+                raise HTTPException(503, "quota reservation is missing or expired, retry")
+        else:
+            reservation = reserve(call, settings.share_limit)
+        if not reservation.allowed and call.role != FACT_CHECK:
+            state.release(reservation)
+            raise HTTPException(429, "department token quota is exhausted for today (UTC)")
+
+        events = dispatcher.answer(
+            call.role, call.prompt, call.max_tokens, call.check, reservation, not call.stream
+        )
+        try:
+            if call.stream:
+                # Статус ответа определяется здесь: пока провайдер не принял запрос,
+                # клиент ещё может получить обычную ошибку вместо оборванного потока.
+                first = await anext(events)
+                expected = call.check or call.role == FACT_CHECK
+                header = {"X-Fact-Check": "in-stream" if expected else "skipped"}
+                return EventStream(sse(call, first, events), header)
+            provider, text, answer = await collect(events)
+        except ChainFailed as exc:
+            raise chain_error(exc) from None
+
+        return JSONResponse(
+            {
+                "id": f"chatcmpl-{uuid.uuid4().hex}",
+                "object": "chat.completion",
+                "created": int(time.time()),
+                "model": provider,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": text},
+                        "finish_reason": answer.finish_reason,
+                    }
+                ],
+                "usage": usage_field(answer),
+                "fact_check": fact_check_field(answer.fact_check),
+            },
+            headers={"X-Fact-Check": answer.fact_check.status},
+        )
+
+    return app

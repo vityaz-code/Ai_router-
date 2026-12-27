@@ -1,0 +1,4 @@
+-r ../gateway/requirements.txt
+-r ../router/requirements.txt
+pytest==9.2.0
+pytest-asyncio==1.5.0

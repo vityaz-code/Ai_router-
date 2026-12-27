@@ -1,0 +1,20 @@
+# Накладывается на docker-compose.yml только в tests/e2e.sh: вместо провайдеров мок, порт 18080.
+x-mock-urls: &mock-urls
+  ANTHROPIC_BASE_URL: http://mock:9000
+  OPENAI_BASE_URL: http://mock:9000/v1
+  GOOGLE_GEMINI_BASE_URL: http://mock:9000
+
+services:
+  gateway:
+    ports: !override
+      - "127.0.0.1:18080:8080"
+  router-coding: {environment: *mock-urls}
+  router-study: {environment: *mock-urls}
+  router-daily: {environment: *mock-urls}
+  mock:
+    image: ai-hub/router:stage2
+    command: [uvicorn, "mock_providers:app", --app-dir, /mock, --host, 0.0.0.0, --port, "9000"]
+    healthcheck: {disable: true}
+    volumes:
+      - ./tests/mock_providers.py:/mock/mock_providers.py:ro
+    networks: [coding_egress, study_egress, daily_egress]

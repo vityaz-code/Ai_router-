@@ -1,79 +1,127 @@
-# ai-hub, этап 1
+# ai-hub, этап 2
 
-Каркас инфраструктуры с тремя изолированными отделами: coding, study, daily. Провайдеры пока заменены заглушкой, внешние API не вызываются.
+Три изолированных отдела (coding, study, daily), роутинг в Claude, OpenAI и Gemini с ротацией аккаунтов, обязательный фактчекинг через Gemini, квоты и SSE.
 
 ```
-клиент -> 127.0.0.1:8080 gateway -+- coding_net - router-coding - coding_data
-          (токен -> отдел)        +- study_net  - router-study  - study_data
-                                  +- daily_net  - router-daily  - daily_tmp - cleaner (без сети)
+клиент -> 127.0.0.1:8080 gateway -+- coding_net - router-coding - coding_egress -> API провайдеров
+          (токен -> отдел)        +- study_net  - router-study  - study_egress  -> API провайдеров
+                                  +- daily_net  - router-daily  - daily_egress  -> API провайдеров
 ```
 
-Router - один образ в трёх экземплярах. Общий экземпляр пришлось бы подключить ко всем сетям и volumes, и изоляции бы не было.
+Router - один образ в трёх экземплярах, у каждого свои сети и volumes: `*_data` (у daily - `daily_tmp`, его чистит `cleaner`) и `*_state` (счётчики квоты и cooldown).
 
 ## Запуск
 
-Нужны Docker и Compose v2.
+Нужны Docker, Compose v2.24+ и около 700 МБ свободной памяти.
 
 ```bash
 cp .env.example .env && chmod 600 .env
 for d in CODING STUDY DAILY; do
   sed -i "s/^GATEWAY_TOKEN_$d=.*/GATEWAY_TOKEN_$d=$(openssl rand -hex 32)/" .env
 done
+# впиши аккаунты провайдеров в .env, затем
 docker compose up -d --build --wait
 ```
 
-Остановка: `docker compose down`. С флагом `-v` удалятся и данные отделов.
+Обновление с этапа 1: сохрани свой `.env`, добавь в него аккаунты из `.env.example`, строки `PROVIDER_MODE` и `STUB_FAIL_PROVIDERS` удали. Остановка: `docker compose down`; с флагом `-v` удалятся и данные отделов.
+
+## Аккаунты
+
+```
+ANTHROPIC_ACCOUNTS=main=KEY1,backup=KEY2
+```
+
+Порядок - это приоритет. При 429 аккаунт отдыхает столько, сколько попросил провайдер (по умолчанию 60 с), при отказе ключа или нехватке денег - 10 минут, а запрос сразу уходит следующему аккаунту. Cooldown ведётся отдельно для каждой модели и переживает перезапуск. Если задать `CODING_ANTHROPIC_ACCOUNTS`, coding будет пользоваться только своими аккаунтами.
+
+| Провайдер | Как подключить |
+|---|---|
+| Claude | API-ключ из Claude Console |
+| OpenAI | API-ключ |
+| Gemini | API-ключ или OAuth с refresh token (`GEMINI_OAUTH_ACCOUNTS`) |
+
+**Подписки.** OAuth-токены Claude Free/Pro/Max использовать в роутере нельзя: [правила Anthropic](https://code.claude.com/docs/en/legal-and-compliance) отводят их только для Claude Code и собственных приложений. Подписку можно использовать иначе: планы Max, Ultra и Team включают [ежемесячные кредиты на API](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers), они привязываются к организации в Console, ключ которой и нужен здесь. Вход ChatGPT для OpenAI тоже не поддерживается: публичный API принимает ключи.
+
+## Роли
+
+| Роль | Цепочка | Отдел | Фактчекинг |
+|---|---|---|---|
+| `fact_check` | gemini, без fallback | все | это он и есть |
+| `coding_primary` | claude → openai-codex | coding | обязательный |
+| `study_explain` | claude → openai → gemini | study | обязательный |
+| `daily_fast` | openai-mini → gemini-flash → claude-haiku | daily | по заголовку `X-Fact-Check: true` |
+
+Модели и цепочки меняются в `config/routing_tiers.yaml`. После правки `config/*.yaml`: `docker compose restart`. После правки `.env`: `docker compose up -d`. Ошибка в конфиге не даст router запуститься.
 
 ## Запрос
 
 ```bash
 set -a; . ./.env; set +a
-curl -s http://127.0.0.1:8080/v1/chat/completions \
+curl -sN http://127.0.0.1:8080/v1/chat/completions \
   -H "Authorization: Bearer $GATEWAY_TOKEN_CODING" -H "X-Role: coding_primary" \
   -H "Content-Type: application/json" \
-  -d '{"messages":[{"role":"user","content":"ping"}]}'
+  -d '{"stream":true,"messages":[{"role":"user","content":"ping"}]}'
 ```
 
-`X-Role` обязателен. Поле `model` игнорируется: провайдера выбирает роль. `stream: true` пока не поддерживается.
-
-| Роль | Провайдер | Fallback | Отделы |
-|---|---|---|---|
-| `fact_check` | gemini | - | все |
-| `coding_primary` | claude | openai-codex | coding |
+`X-Role` обязателен. `model`, `temperature` и `top_p` принимаются, но игнорируются. `tools`, `response_format` и картинки не поддерживаются и отклоняются явно. В ответе `model` - имя маршрута, который ответил.
 
 | Код | Причина |
 |---|---|
-| 400 | нет `X-Role` или запрошен `stream` |
+| 400 | нет `X-Role`, неподдерживаемый параметр или запрос отклонили все провайдеры |
 | 401 | нет токена или он неверный |
 | 403 | `X-Department` не совпадает с токеном, либо роль недоступна отделу |
-| 413 | тело больше 1 МБ |
-| 422 | тело не соответствует контракту |
-| 502, 504 | router отдела недоступен или не ответил вовремя |
-| 503 | недоступны все провайдеры роли |
+| 413, 422 | тело больше 1 МБ или не соответствует контракту |
+| 429 | исчерпана квота отдела |
+| 502, 504 | router отдела недоступен |
+| 503 | недоступны все провайдеры роли; `Retry-After` - когда освободится ближайший аккаунт |
 
-После правки `config/*.yaml`: `docker compose restart router-coding router-study router-daily`. Ошибка в конфиге не даст router запуститься.
+## Фактчекинг
 
-## Проверка изоляции
+Ответы `coding_primary` и `study_explain` router сам отправляет на проверку Gemini. Клиент отключить её не может. Результат - в поле `fact_check` (в SSE - в последнем чанке) и в заголовке `X-Fact-Check` (в SSE там `in-stream`: заголовки уходят раньше проверки).
+
+| Статус | Значение | Что добавляется к тексту |
+|---|---|---|
+| `verified` | Gemini не нашёл ошибок или проверять нечего | ничего |
+| `disputed` | найдены ошибки | `[ФАКТЧЕК: Gemini нашёл ошибки]` и список |
+| `unverified` | проверка не состоялась | `[UNVERIFIED: фактчекинг недоступен]` |
+| `unverified`, `inconclusive` | Gemini не смог подтвердить | `[UNVERIFIED: Gemini не смог подтвердить ответ]` |
+| `checked` | прямой вызов роли `fact_check`, вывод в тексте | ничего |
+| `skipped` | не запрошена (daily) или ответ пустой | ничего |
+
+Если Gemini недоступен или кончилась квота, прямой вызов `fact_check` вернёт HTTP 200 с маркером вместо текста. Это не 5xx намеренно: клиенты повторяют 5xx, и маркер потерялся бы.
+
+## Streaming и fallback
+
+Пока клиент не получил текст, отказ провайдера незаметен: отвечает следующий. Если провайдер оборвался посреди ответа, поток завершается событием `error` и `[DONE]`: склеивать начало одной модели с ответом другой router не станет. Без `stream` частичный ответ отбрасывается и отвечает следующий провайдер.
+
+## Квоты
+
+`config/quotas.yaml`: суточный бюджет в токенах (сутки по UTC) и доли 50/35/15. Считаются вход и выход всех провайдеров вместе с фактчекингом. Перед вызовом router резервирует худший случай (оценка входа + `max_output_tokens`), после - записывает фактический расход. Поэтому 429 может прийти чуть раньше полного исчерпания доли; помогает меньший `max_tokens`. Оценка входа приблизительная, и последний запрос может немного выйти за лимит.
+
+`burst.enabled: true` разрешает занимать неиспользованное у других отделов, кроме `reserve_percent` их доли. Общий бюджет при этом не превышается, но отдел, у которого заняли, получит в этот день меньше своей доли.
 
 ```bash
-# Токен study, запрос в coding: 403
-curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8080/v1/chat/completions \
-  -H "Authorization: Bearer $GATEWAY_TOKEN_STUDY" -H "X-Department: coding"
-
-# Из study не видно router-coding: ошибка разрешения имени
-docker compose exec router-study python -c "import socket; socket.create_connection(('router-coding', 8000), 3)"
-
-# У каждого router своя сеть и свои тома
-docker inspect $(docker compose ps -q) --format \
-  '{{.Name}} nets={{range $k,$_ := .NetworkSettings.Networks}}{{$k}} {{end}} vols={{range .Mounts}}{{.Name}}{{.Source}} {{end}}'
-
-# Fallback claude -> openai-codex: повтори запрос выше, в ответе "model":"openai-codex"
-STUB_FAIL_PROVIDERS=claude docker compose up -d --wait router-coding
-docker compose up -d --wait router-coding   # вернуть как было
+curl -s http://127.0.0.1:8080/v1/quota -H "Authorization: Bearer $GATEWAY_TOKEN_CODING"
 ```
 
-## Ограничения этапа 1
+## Проверка
 
-- `config/quotas.yaml` проверяется при старте, но расход ещё не считается и не ограничивается.
-- Сети отделов `internal`, без интернета. Реальным адаптерам понадобится отдельный выход наружу.
+```bash
+# Unit- и интеграционные тесты с моками, без ключей и Docker
+python3 -m venv .venv && .venv/bin/pip install -q -r tests/requirements.txt
+(cd tests && ../.venv/bin/python -m pytest -q)
+
+# Весь стек в Docker с моками: изоляция сетей и volumes, 429, UNVERIFIED, квоты, SSE, cleaner.
+# Отдельный проект и порт 18080, рабочий стек и .env не затрагиваются.
+./tests/e2e.sh
+
+# Cleaner на рабочем стеке
+docker compose exec router-daily touch -d '2 days ago' /data/tmp/old.txt
+docker compose exec cleaner python ttl_cleaner.py --once
+```
+
+## Ограничения
+
 - Изоляция действует между контейнерами. Пользователь самого VPS может обратиться к router по IP контейнера в обход gateway, поэтому shell-доступ к серверу выдавай только доверенным.
+- Исходящий трафик router не ограничен списком хостов.
+- Дневники в `.md` автоматически не пишутся.
+- Выход разных моделей в квоте весит одинаково: учитываются токены, а не деньги.

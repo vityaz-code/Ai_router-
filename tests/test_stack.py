@@ -1,0 +1,187 @@
+"""Gateway и три router отдельными процессами: изоляция, burst, SSE сквозь оба слоя."""
+
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import httpx
+import pytest
+from conftest import ACCOUNT_ENV, ROOT, base_env, free_port, start_server, wait_ready, write_quotas
+
+DEPARTMENTS = ("coding", "study", "daily")
+TOKENS = {d: f"{d}-token-".ljust(40, "x") for d in DEPARTMENTS}
+ROLES = {"coding": "coding_primary", "study": "study_explain", "daily": "daily_fast"}
+
+
+class Stack:
+    def __init__(self, url, tmp_path, processes):
+        self.url, self.tmp_path, self.processes = url, tmp_path, processes
+        self.client = httpx.Client(base_url=url, trust_env=False, timeout=30)
+
+    def headers(self, department, **extra):
+        return {
+            "Authorization": f"Bearer {TOKENS[department]}",
+            "X-Role": ROLES[department],
+            **extra,
+        }
+
+    def ask(self, department, headers=None, **body):
+        body.setdefault("messages", [{"role": "user", "content": "x"}])
+        return self.client.post(
+            "/v1/chat/completions", json=body, headers=self.headers(department, **(headers or {}))
+        )
+
+    def quota(self, department):
+        return self.client.get("/v1/quota", headers=self.headers(department)).json()
+
+
+@pytest.fixture
+def make_stack(mock, config_dir, tmp_path):
+    processes = {}
+
+    def make(**quotas):
+        if quotas:
+            write_quotas(config_dir, **quotas)
+        ports = {d: free_port() for d in DEPARTMENTS}
+        env = base_env(mock.url) | {"CONFIG_DIR": str(config_dir)}
+        for department, port in ports.items():
+            state = tmp_path / f"state-{department}"
+            state.mkdir()
+            router_env = (
+                env
+                | ACCOUNT_ENV
+                | {
+                    "DEPARTMENT": department,
+                    "DEPARTMENT_DIR": str(ROOT / "departments" / department),
+                    "STATE_DIR": str(state),
+                }
+            )
+            args = ["--factory", "app:create_app", "--app-dir", str(ROOT / "router")]
+            processes[department] = start_server(
+                args, port, router_env, tmp_path / f"{department}.log"
+            )
+        gateway_port = free_port()
+        gateway_env = env | {f"GATEWAY_TOKEN_{d.upper()}": t for d, t in TOKENS.items()}
+        gateway_env["ROUTER_URLS"] = json.dumps(
+            {d: f"http://127.0.0.1:{p}" for d, p in ports.items()}
+        )
+        args = ["--factory", "app:create_app", "--app-dir", str(ROOT / "gateway")]
+        processes["gateway"] = start_server(
+            args, gateway_port, gateway_env, tmp_path / "gateway.log"
+        )
+        for port in (*ports.values(), gateway_port):
+            wait_ready(f"http://127.0.0.1:{port}")
+        return Stack(f"http://127.0.0.1:{gateway_port}", tmp_path, processes)
+
+    yield make
+    for process in processes.values():
+        process.terminate()
+    for process in processes.values():
+        process.wait()
+
+
+def test_isolation_and_streaming(make_stack, mock):
+    stack = make_stack()
+
+    # Токены и отделы
+    assert stack.client.get("/v1/quota").status_code == 401
+    assert stack.ask("coding", {"Authorization": "Bearer wrong"}).status_code == 401
+    assert stack.ask("study", {"X-Department": "coding"}).status_code == 403
+    assert stack.ask("study", {"X-Role": "coding_primary"}).status_code == 403
+    for path in ("/internal/quota", "/internal/reserve"):
+        assert stack.client.get(path, headers=stack.headers("coding")).status_code == 404
+
+    # Расход одного отдела не виден другим, заголовки проверки проходят сквозь gateway
+    response = stack.ask("coding")
+    assert response.headers["x-fact-check"] == "verified"
+    assert stack.quota("coding")["used_tokens"] == 200
+    assert stack.quota("study")["used_tokens"] == 0
+    assert stack.quota("coding")["department"] == "coding"
+
+    # Cooldown тоже свой у каждого отдела
+    mock.set({"anthropic": "429"})
+    assert stack.ask("coding").json()["model"] == "openai-codex"
+    mock.set()
+    assert stack.ask("coding").json()["model"] == "openai-codex"
+    assert stack.ask("study").json()["model"] == "claude"
+
+    # SSE доходит по кускам, а не одним блоком в конце
+    mock.set({"openai": "slow"})
+    arrived = []
+    body = {"messages": [{"role": "user", "content": "x"}], "stream": True}
+    with stack.client.stream(
+        "POST", "/v1/chat/completions", json=body, headers=stack.headers("daily")
+    ) as response:
+        for line in response.iter_lines():
+            if line.startswith("data: "):
+                arrived.append((time.monotonic(), line[6:]))
+    assert arrived[-1][1] == "[DONE]"
+    assert arrived[-1][0] - arrived[0][0] > 0.8
+
+    # Клиент ушёл посреди ответа: расход записан, резерв освобождён
+    before = stack.quota("daily")["used_tokens"]
+    with stack.client.stream(
+        "POST", "/v1/chat/completions", json=body, headers=stack.headers("daily")
+    ) as response:
+        next(line for line in response.iter_lines() if line.startswith("data: "))
+    for _ in range(50):
+        quota = stack.quota("daily")
+        if quota["reserved_tokens"] == 0 and quota["used_tokens"] > before:
+            break
+        time.sleep(0.1)
+    assert quota["reserved_tokens"] == 0
+    assert quota["used_tokens"] > before
+
+    # Остановка одного router не задевает остальные
+    stack.processes["study"].kill()
+    stack.processes["study"].wait()
+    assert stack.ask("study").status_code == 502
+    assert stack.ask("daily").status_code == 200
+
+    logs = "".join(p.read_text() for p in stack.tmp_path.glob("*.log"))
+    assert "SECRET" not in logs
+    assert not [t for t in TOKENS.values() if t in logs]
+
+
+def spend(stack, department, count):
+    """Запросы по 10 000 токенов без проверки фактов в резерве."""
+    return [stack.ask(department, max_tokens=16).status_code for _ in range(count)]
+
+
+def test_shares_without_burst(make_stack, mock):
+    stack = make_stack(budget=100_000)
+    mock.set({"gemini": "400"}, tokens=5000)
+    codes = {d: spend(stack, d, 11) for d in DEPARTMENTS}
+    used = {d: stack.quota(d)["used_tokens"] for d in DEPARTMENTS}
+    assert used == {"coding": 50_000, "study": 35_000, "daily": 15_000}
+    assert {d: c.count(200) for d, c in codes.items()} == {"coding": 10, "study": 7, "daily": 3}
+    assert all(c[-1] == 429 for c in codes.values())
+
+
+def test_burst_uses_free_remainder(make_stack, mock):
+    stack = make_stack(budget=100_000, burst=True, reserve=50)
+    mock.set({"gemini": "400"}, tokens=5000)
+    # 100 000 минус неприкосновенные 17 500 (study) и 7 500 (daily)
+    assert spend(stack, "coding", 16).count(200) == 15
+    assert stack.quota("coding")["used_tokens"] == 75_000
+    # Неприкосновенный запас другим отделам остался, общий бюджет не превышен
+    assert 200 in spend(stack, "study", 6)
+    assert 200 in spend(stack, "daily", 3)
+    assert sum(stack.quota(d)["used_tokens"] for d in DEPARTMENTS) <= 100_000
+
+
+def test_burst_is_atomic_and_safe_when_router_is_down(make_stack, mock):
+    stack = make_stack(budget=100_000, burst=True, reserve=0)
+    mock.set({"gemini": "400"}, tokens=5000)
+    # Все три отдела одновременно делят один остаток: в сумме бюджет не превышен.
+    with ThreadPoolExecutor(12) as pool:
+        jobs = [pool.submit(stack.ask, d, max_tokens=5000) for d in DEPARTMENTS * 12]
+        codes = [job.result().status_code for job in jobs]
+    assert set(codes) == {200, 429}
+    total = sum(stack.quota(d)["used_tokens"] for d in DEPARTMENTS)
+    assert total <= 100_000
+
+    # Расход отдела неизвестен: его доля считается занятой, работа не останавливается.
+    stack.processes["daily"].kill()
+    stack.processes["daily"].wait()
+    assert stack.ask("coding", max_tokens=16).status_code in {200, 429}
