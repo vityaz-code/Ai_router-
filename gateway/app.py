@@ -16,6 +16,7 @@ import os
 import re
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import anyio
@@ -35,11 +36,32 @@ FORWARDED_RESPONSE_HEADERS = (
     "cache-control",
     "x-accel-buffering",
 )
-# Явный список: путь клиента не должен привести к /internal/* или чужому маршруту.
-CODING_PATHS = re.compile(
-    r"projects|tasks|diaries|diaries/[A-Za-z0-9][A-Za-z0-9_-]{0,63}(/entries)?"
-)
-TASK_TIMEOUT = 1800  # задача - это до трёх последовательных вызовов моделей
+
+
+@dataclass(frozen=True)
+class DepartmentApi:
+    """Отдельное API одного отдела: /v1/<отдел>/*, только с его токеном."""
+
+    # Явный список: путь клиента не должен привести к /internal/* или чужому маршруту.
+    paths: re.Pattern
+    # POST-маршруты, которые тратят квоту, и где для них резервировать её при burst.
+    metered: dict[str, str]
+    timeouts: dict[str, int]  # секунды, для долгих POST
+
+
+NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
+APIS = {
+    "coding": DepartmentApi(
+        re.compile(rf"projects|tasks|diaries|diaries/{NAME}(/entries)?"),
+        {"tasks": "/internal/coding/reserve"},
+        {"tasks": 1800},  # до трёх последовательных вызовов моделей
+    ),
+    "study": DepartmentApi(
+        re.compile(rf"subjects|sync|quarantine|step|answer|diaries/{NAME}/{NAME}"),
+        {"step": "/internal/study/step/reserve", "answer": "/internal/study/answer/reserve"},
+        {"step": 1800, "answer": 1800, "sync": 300},
+    ),
+}
 
 log = logging.getLogger("uvicorn.error")
 
@@ -239,21 +261,20 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
             content, upstream.status_code, response_headers(upstream), media_type=content_type
         )
 
-    @app.api_route("/v1/coding/{path:path}", methods=["GET", "POST"])
-    async def coding(path: str, request: Request):
-        """Проекты, дневники и задачи: только для токена coding."""
+    async def department_api(owner: str, path: str, request: Request) -> Response:
         department = authenticate(request, tokens)
-        if department != "coding":
-            raise HTTPException(403, "this API is only available to the coding department")
-        if not CODING_PATHS.fullmatch(path):
+        if department != owner:
+            raise HTTPException(403, f"this API is only available to the {owner} department")
+        api = APIS[owner]
+        if not api.paths.fullmatch(path):
             raise HTTPException(404, "not found")
         body = await read_body(request)
         headers = {"Content-Type": "application/json", "X-Department": department}
-        timeout = 30
-        if path == "tasks" and request.method == "POST":
-            timeout = httpx.Timeout(TASK_TIMEOUT, connect=5)
-            if burst.enabled:
-                reserved = await reserve(department, body, headers, "/internal/coding/reserve")
+        timeout = httpx.Timeout(30, connect=5)
+        if request.method == "POST":
+            timeout = httpx.Timeout(api.timeouts.get(path, 30), connect=5)
+            if burst.enabled and path in api.metered:
+                reserved = await reserve(department, body, headers, api.metered[path])
                 if reserved.status_code != 200:
                     return Response(
                         reserved.content, reserved.status_code, media_type="application/json"
@@ -262,7 +283,7 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
         upstream = await send(
             request.method,
             department,
-            f"/v1/coding/{path}",
+            f"/v1/{owner}/{path}",
             content=body,
             headers=headers,
             timeout=timeout,
@@ -273,5 +294,15 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
             response_headers(upstream),
             media_type=upstream.headers.get("content-type"),
         )
+
+    @app.api_route("/v1/coding/{path:path}", methods=["GET", "POST"])
+    async def coding(path: str, request: Request):
+        """Проекты, дневники и задачи."""
+        return await department_api("coding", path, request)
+
+    @app.api_route("/v1/study/{path:path}", methods=["GET", "POST"])
+    async def study(path: str, request: Request):
+        """Предметы, синхронизация со школой, карантин и обучение."""
+        return await department_api("study", path, request)
 
     return app

@@ -11,6 +11,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import ClassVar
 
 from workspaces import NAME, InvalidPath, NotFound, check_name
 
@@ -47,6 +48,15 @@ def quote(text: str) -> str:
 
 @dataclass
 class Diary:
+    """Разделы и подписи переопределяются в подклассе (дневники понятий в study)."""
+
+    SECTIONS: ClassVar[dict[str, str]] = SECTIONS
+    COMPACT_LIMITS: ClassVar[dict[str, int]] = COMPACT_LIMITS
+    OWNER: ClassVar[str] = "Проект"
+    HEADING: ClassVar[str] = "Задача {}, проект {}"
+    OMITTED: ClassVar[str] = OMITTED
+    EMPTY: ClassVar[str] = "(пусто)"
+
     task_id: str
     project: str
     header: str
@@ -56,8 +66,8 @@ class Diary:
     def parse(cls, task_id: str, text: str) -> "Diary":
         header, *rest = re.split(r"^## (.+)$", text, flags=re.MULTILINE)
         titles = [title.strip() for title in rest[::2]]
-        project = re.search(r"^- Проект: (\S+)$", header, re.MULTILINE)
-        if not project or any(titles.count(title) != 1 for title in SECTIONS.values()):
+        project = re.search(rf"^- {cls.OWNER}: (\S+)$", header, re.MULTILINE)
+        if not project or any(titles.count(title) != 1 for title in cls.SECTIONS.values()):
             raise DiaryDamaged(f"diary {task_id}: required sections are missing or duplicated")
         bodies = [body.strip("\n") for body in rest[1::2]]
         return cls(task_id, project[1], header.strip("\n"), list(zip(titles, bodies, strict=True)))
@@ -68,10 +78,10 @@ class Diary:
         return "\n\n".join(parts) + "\n"
 
     def get(self, section: str) -> str:
-        return dict(self.sections)[SECTIONS[section]]
+        return dict(self.sections)[self.SECTIONS[section]]
 
     def set(self, section: str, body: str) -> None:
-        title = SECTIONS[section]
+        title = self.SECTIONS[section]
         self.sections = [(t, body if t == title else b) for t, b in self.sections]
 
     def add(self, section: str, author: str, text: str) -> None:
@@ -81,26 +91,29 @@ class Diary:
 
     def compact(self) -> str:
         """Дневник для контекста модели: цель, факты, решения и последние записи."""
-        parts = [f"Задача {self.task_id}, проект {self.project}"]
-        for section, title in SECTIONS.items():
+        parts = [self.HEADING.format(self.task_id, self.project)]
+        for section, title in self.SECTIONS.items():
             body = self.get(section)
-            limit = COMPACT_LIMITS.get(section)
+            limit = self.COMPACT_LIMITS.get(section)
             if limit and len(body) > limit:
                 kept: list[str] = []
                 for entry in reversed(re.split(r"\n(?=- \[)", body)):
                     if kept and sum(map(len, kept)) + len(entry) > limit:
                         break
                     kept.insert(0, entry)
-                body = "\n".join([OMITTED, *kept])
-            parts.append(f"## {title}\n{body or '(пусто)'}")
+                body = "\n".join([self.OMITTED, *kept])
+            parts.append(f"## {title}\n{body or self.EMPTY}")
         return "\n\n".join(parts)
 
 
 class Diaries:
-    def __init__(self, root: Path, template: str):
+    def __init__(self, root: Path, template: str, diary_type: type[Diary] = Diary):
         self.root = root
         self.template = template
-        Diary.parse("_template", template.replace("<project>", "x"))  # шаблон обязан быть целым
+        self.diary_type = diary_type
+        diary_type.parse(
+            "_template", template.replace("<project>", "x")
+        )  # шаблон обязан быть целым
 
     def _path(self, task_id: str) -> Path:
         return self.root / f"{check_name(task_id)}.md"
@@ -120,7 +133,7 @@ class Diaries:
             raise InvalidPath(f"diary already exists: {task_id}")
         text = self.template.replace("<task-id>", task_id).replace("<project>", project)
         text = text.replace("<created>", now()).replace("<goal>", quote(goal))
-        diary = Diary.parse(task_id, text)
+        diary = self.diary_type.parse(task_id, text)
         self.save(diary)
         return diary
 
@@ -133,7 +146,7 @@ class Diaries:
             return file.read()
 
     def load(self, task_id: str) -> Diary:
-        return Diary.parse(task_id, self.read(task_id))
+        return self.diary_type.parse(task_id, self.read(task_id))
 
     def save(self, diary: Diary) -> None:
         path = self._path(diary.task_id)

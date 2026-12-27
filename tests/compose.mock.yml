@@ -9,10 +9,14 @@ services:
     ports: !override
       - "127.0.0.1:18080:8080"
   router-coding: {environment: *mock-urls}
-  router-study: {environment: *mock-urls}
+  router-study:
+    environment:
+      <<: *mock-urls
+      CLASSROOM_BASE_URL: http://mock:9000
+      CLASSROOM_OAUTH: '{"client_id":"id","client_secret":"mock-c1","refresh_token":"mock-c2","token_uri":"http://mock:9000/token"}'
   router-daily: {environment: *mock-urls}
   mock:
-    image: ai-hub/router:stage3
+    image: ai-hub/router:stage4
     command: [uvicorn, "mock_providers:app", --app-dir, /mock, --host, 0.0.0.0, --port, "9000"]
     healthcheck: {disable: true}
     volumes:

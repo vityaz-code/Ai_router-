@@ -1,0 +1,25 @@
+version: 1
+concepts:
+  analyse_phrase:
+    name: "Analyse de la phrase : propositions et fonctions"
+    level: seconde
+    aliases: [grammaire, propositions, analyse de la phrase]
+  figures_de_style:
+    name: Figures de style et leurs effets
+    level: seconde
+    aliases: [figures de style, procedes litteraires]
+  analyse_lineaire:
+    name: "Explication linéaire d'un texte"
+    level: premiere
+    aliases: [explication lineaire, lecture lineaire, analyse lineaire]
+    requires: [analyse_phrase, figures_de_style]
+  commentaire:
+    name: Commentaire de texte littéraire
+    level: premiere
+    aliases: [commentaire, commentaire compose, commentaire de texte]
+    requires: [analyse_lineaire]
+  dissertation:
+    name: Dissertation sur œuvre intégrale
+    level: premiere
+    aliases: [dissertation]
+    requires: [analyse_lineaire]

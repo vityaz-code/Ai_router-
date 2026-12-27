@@ -13,14 +13,14 @@ x-hardening: &hardening
 x-router: &router
   <<: *hardening
   build: ./router
-  image: ai-hub/router:stage3
+  image: ai-hub/router:stage4
   mem_limit: 384m
 
 services:
   gateway:
     <<: *hardening
     build: ./gateway
-    image: ai-hub/gateway:stage3
+    image: ai-hub/gateway:stage4
     mem_limit: 128m
     ports:
       - "127.0.0.1:8080:8080"
@@ -61,6 +61,22 @@ services:
       OPENAI_ACCOUNTS: ${STUDY_OPENAI_ACCOUNTS:-${OPENAI_ACCOUNTS:-}}
       GEMINI_ACCOUNTS: ${STUDY_GEMINI_ACCOUNTS:-${GEMINI_ACCOUNTS:-}}
       GEMINI_OAUTH_ACCOUNTS: ${STUDY_GEMINI_OAUTH_ACCOUNTS:-${GEMINI_OAUTH_ACCOUNTS:-}}
+      # Школьные источники: только здесь, другим отделам не передаются.
+      PRONOTE_URL: ${STUDY_PRONOTE_URL:-}
+      PRONOTE_USERNAME: ${STUDY_PRONOTE_USERNAME:-}
+      PRONOTE_PASSWORD: ${STUDY_PRONOTE_PASSWORD:-}
+      PRONOTE_ENT: ${STUDY_PRONOTE_ENT:-}
+      PRONOTE_TOKEN: ${STUDY_PRONOTE_TOKEN:-}
+      PRONOTE_ACCOUNT: ${STUDY_PRONOTE_ACCOUNT:-}
+      PRONOTE_CHILD: ${STUDY_PRONOTE_CHILD:-}
+      PRONOTE_PIN: ${STUDY_PRONOTE_PIN:-}
+      CLASSROOM_OAUTH: ${STUDY_CLASSROOM_OAUTH:-}
+      IMAP_HOST: ${STUDY_IMAP_HOST:-}
+      IMAP_PORT: ${STUDY_IMAP_PORT:-}
+      IMAP_USER: ${STUDY_IMAP_USER:-}
+      IMAP_PASSWORD: ${STUDY_IMAP_PASSWORD:-}
+      IMAP_FOLDER: ${STUDY_IMAP_FOLDER:-}
+      IMAP_SENDERS: ${STUDY_IMAP_SENDERS:-}
     networks: [study_net, study_egress]
     volumes:
       - ./config:/config:ro
@@ -87,7 +103,7 @@ services:
   cleaner:
     <<: *hardening
     build: ./cleaner
-    image: ai-hub/cleaner:stage3
+    image: ai-hub/cleaner:stage4
     mem_limit: 64m
     network_mode: none
     environment:
@@ -115,9 +131,11 @@ volumes:
   # Проекты и дневники: только router-coding.
   coding_workspaces:
   coding_diaries:
+  # Дневники, материалы, карта мастерства, карантин: только router-study.
   study_data:
   daily_tmp:
-  # Учёт квот и cooldown (SQLite). Только числа, без текстов запросов и ключей.
+  # Учёт квот и cooldown (SQLite): только числа. В study_state лежит ещё и сменяемый
+  # токен PRONOTE, если выбран вход по QR.
   coding_state:
   study_state:
   daily_state:

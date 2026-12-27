@@ -60,6 +60,8 @@ def make_stack(mock, config_dir, tmp_path):
                 for name in ("workspaces", "diaries"):
                     (tmp_path / name).mkdir()
                     router_env[f"{name.upper()}_DIR"] = str(tmp_path / name)
+            if department == "study":
+                router_env["DATA_DIR"] = str(tmp_path / "data")
             args = ["--factory", "app:create_app", "--app-dir", str(ROOT / "router")]
             processes[department] = start_server(
                 args, port, router_env, tmp_path / f"{department}.log"
@@ -245,3 +247,58 @@ def test_task_through_gateway(make_stack, mock, burst):
     assert response.headers["x-task-id"] == "task-1"
     assert int(response.headers["retry-after"]) > 0
     assert stack.quota("coding")["reserved_tokens"] == 0
+
+
+def test_study_api_is_closed_to_other_departments(make_stack):
+    stack = make_stack()
+    requests = [
+        ("GET", "subjects", None),
+        ("GET", "sync", None),
+        ("POST", "sync", {}),
+        ("GET", "quarantine", None),
+        ("POST", "quarantine", {"id": "0" * 12, "action": "discard"}),
+        ("POST", "step", {"subject": "maths"}),
+        (
+            "POST",
+            "answer",
+            {"subject": "maths", "concept": "x", "step_id": "0" * 12, "answer": "x"},
+        ),
+        ("GET", "diaries/maths/derivation", None),
+        ("GET", "unknown", None),
+    ]
+    for method, path, body in requests:
+        url = f"/v1/study/{path}"
+        for department in ("coding", "daily"):
+            response = stack.client.request(
+                method, url, json=body, headers=stack.headers(department)
+            )
+            assert response.status_code == 403, (department, method, path)
+        assert stack.client.request(method, url, json=body).status_code == 401
+    assert not (stack.tmp_path / "data").exists()
+
+    headers = stack.headers("study")
+    assert stack.client.get("/v1/study/subjects", headers=headers).status_code == 200
+    for path in ("..%2f..%2finternal%2fquota", "%2e%2e/%2e%2e/internal/quota", "diaries/..%2fx/y"):
+        assert stack.client.get(f"/v1/study/{path}", headers=headers).status_code == 404, path
+
+
+@pytest.mark.parametrize("burst", [False, True])
+def test_study_step_through_gateway(make_stack, mock, burst):
+    stack = make_stack(budget=1_000_000, burst=burst)
+    headers = stack.headers("study")
+    step = "<explanation>\nCours\n</explanation>\n<question>\nQ\n</question>\n<expected>\nE\n</expected>"
+    mock.set(answer=step)
+    body = {"subject": "maths"}
+    response = stack.client.post("/v1/study/step", json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.headers["x-fact-check"] == "verified"
+    result = response.json()
+
+    mock.set(answer="<scores>\nmethode: 0.5\n</scores>\n<feedback>\nBien\n</feedback>")
+    body |= {"concept": result["concept"], "step_id": result["step_id"], "answer": "x"}
+    response = stack.client.post("/v1/study/answer", json=body, headers=headers)
+    assert response.json()["dimensions"]["methode"] == 0.5
+    quota = stack.quota("study")
+    assert (quota["used_tokens"], quota["reserved_tokens"]) == (500, 0)
+    diary = stack.client.get(f"/v1/study/diaries/maths/{result['concept']}", headers=headers)
+    assert "mock-lib 1.2" in diary.text

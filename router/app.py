@@ -22,6 +22,8 @@ from dispatch import Answer, ChainFailed, Dispatcher, FactCheck, StreamBroken, c
 from providers import Prompt, Started, Text, build_accounts
 from settings import FACT_CHECK, load_settings
 from state import Reservation, State, today
+from study import study_router
+from study_connectors import load_connectors
 
 KEEPALIVE_SECONDS = 15
 UNSUPPORTED = ("tools", "tool_choice", "functions", "function_call", "response_format", "audio")
@@ -211,6 +213,10 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
     app.state.router_state = state
     if settings.department == "coding":
         app.include_router(coding_router(settings, dispatcher, state))
+    if settings.department == "study":
+        connectors = load_connectors(env, settings.state_dir)
+        log.info("study sources: %s", [c.name for c in connectors] or "none")
+        app.include_router(study_router(settings, dispatcher, state, connectors))
 
     def parse_call(
         body: ChatRequest,

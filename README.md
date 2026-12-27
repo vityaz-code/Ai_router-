@@ -1,6 +1,6 @@
-# ai-hub, этап 3
+# ai-hub, этап 4
 
-Три изолированных отдела (coding, study, daily), роутинг в Claude, OpenAI и Gemini с ротацией аккаунтов, обязательный фактчекинг через Gemini, квоты и SSE. У coding есть изолированные проекты, дневники и запуск задач: [departments/coding/README.md](departments/coding/README.md).
+Три изолированных отдела (coding, study, daily), роутинг в Claude, OpenAI и Gemini с ротацией аккаунтов, обязательный фактчекинг через Gemini, квоты и SSE. У coding есть изолированные проекты, дневники и запуск задач: [departments/coding/README.md](departments/coding/README.md). У study - предметы французской программы, синхронизация с PRONOTE, Classroom и почтой, адаптивное обучение: [departments/study/README.md](departments/study/README.md).
 
 ```
 клиент -> 127.0.0.1:8080 gateway -+- coding_net - router-coding - coding_egress -> API провайдеров
@@ -23,7 +23,7 @@ done
 docker compose up -d --build --wait
 ```
 
-Обновление с этапа 1: сохрани свой `.env`, добавь в него аккаунты из `.env.example`, строки `PROVIDER_MODE` и `STUB_FAIL_PROVIDERS` удали. С этапа 2 на 3 достаточно `docker compose up -d --build --wait`. Остановка: `docker compose down`; с флагом `-v` удалятся и данные отделов.
+Обновление с этапа 1: сохрани свой `.env`, добавь в него аккаунты из `.env.example`, строки `PROVIDER_MODE` и `STUB_FAIL_PROVIDERS` удали. С этапа 2 или 3 достаточно `docker compose up -d --build --wait`; школьные источники study подключаются новыми строками из `.env.example`. Остановка: `docker compose down`; с флагом `-v` удалятся и данные отделов.
 
 ## Аккаунты
 
@@ -111,7 +111,7 @@ python3 -m venv .venv && .venv/bin/pip install -q -r tests/requirements.txt
 (cd tests && ../.venv/bin/python -m pytest -q)
 
 # Весь стек в Docker с моками: изоляция сетей и volumes, 429, UNVERIFIED, квоты, SSE,
-# проекты и дневники coding, cleaner. Нужен Docker 26+.
+# проекты и дневники coding, синхронизация и обучение study, cleaner. Нужен Docker 26+.
 # Отдельный проект и порт 18080, рабочий стек и .env не затрагиваются.
 ./tests/e2e.sh
 
@@ -125,5 +125,6 @@ docker compose exec cleaner python ttl_cleaner.py --once
 - Изоляция действует между контейнерами. Пользователь самого VPS может обратиться к router по IP контейнера в обход gateway, поэтому shell-доступ к серверу выдавай только доверенным.
 - Исходящий трафик router не ограничен списком хостов.
 - Router не выполняет команды и не запускает тесты: реальные агенты работают в отдельных контейнерах, см. README отдела coding.
+- PRONOTE читается неофициальным клиентом и может перестать работать после обновления сервера.
 - Токен coding открывает все проекты отдела. Изолированы задачи друг от друга, а не владельцы токена.
 - Выход разных моделей в квоте весит одинаково: учитываются токены, а не деньги.

@@ -1,0 +1,126 @@
+# Предметы отдела study. Ключ - канонический ID: он же имя папки в diaries/, materials/, skills/.
+# aliases: как предмет называется в PRONOTE, Classroom и темах писем. Регистр, акценты и
+#   пунктуация не важны; алиас ищется как целые слова внутри названия ("1G2 Maths M. X").
+#   Алиас до 4 букв вне точного совпадения должен быть написан заглавными: "SES", но не "ses".
+#   Один алиас у нескольких предметов означает неоднозначность: запись уйдёт в карантин.
+# После правки: docker compose restart router-study
+version: 1
+
+student:
+  level: premiere        # один из levels
+  # Предметы ученика. Пусто - все. Заполненный список снимает неоднозначности вроде "LV2"
+  # и отправляет в карантин записи по предметам, которых у ученика нет.
+  subjects: []
+
+# Оценка ниже этой доли максимума (0.5 = меньше 10/20) помечает тему на перепроверку.
+low_grade_ratio: 0.5
+
+levels: [sixieme, cinquieme, quatrieme, troisieme, seconde, premiere, terminale]
+
+tracks:
+  college: Collège
+  tronc_commun: Lycée, tronc commun
+  specialite: Lycée général, enseignement de spécialité
+  option: Enseignement optionnel
+
+subjects:
+  francais:
+    name: Français
+    tracks: [college, tronc_commun]
+    aliases: [francais, lettres, litterature, eaf]
+  maths:
+    name: Mathématiques
+    tracks: [college, tronc_commun, specialite, option]
+    aliases: [mathematiques, maths, math, mathematiques expertes, mathematiques complementaires]
+  physique_chimie:
+    name: Physique-chimie
+    tracks: [college, tronc_commun, specialite]
+    aliases: [physique chimie, physique, chimie, sciences physiques, phys chim, spc, pc, sciences]
+  svt:
+    name: Sciences de la vie et de la Terre
+    tracks: [college, tronc_commun, specialite]
+    aliases: [svt, sciences de la vie et de la terre, sciences vie terre, sciences]
+  enseignement_scientifique:
+    name: Enseignement scientifique
+    tracks: [tronc_commun]
+    aliases: [enseignement scientifique, enseign scientifique, ens scientifique, enseignement scientif]
+  histoire_geo:
+    name: Histoire-géographie
+    tracks: [college, tronc_commun]
+    aliases: [histoire geographie, histoire geo, histoire, geographie, hg]
+  emc:
+    name: Enseignement moral et civique
+    tracks: [college, tronc_commun]
+    aliases: [emc, enseignement moral et civique, enseign moral civique, ens moral civique, enseign moral et civique]
+  hggsp:
+    name: Histoire-géographie, géopolitique et sciences politiques
+    tracks: [specialite]
+    aliases: [hggsp, histoire geographie geopolitique et sciences politiques, hist geo geopol s pol, geopolitique]
+  ses:
+    name: Sciences économiques et sociales
+    tracks: [tronc_commun, specialite]
+    aliases: [ses, sciences economiques et sociales, sciences economiques sociales, sc economiques sociales, sciences eco sociales, sciences econo sociales, sciences eco et sociales]
+  hlp:
+    name: Humanités, littérature et philosophie
+    tracks: [specialite]
+    aliases: [hlp, humanites litterature et philosophie, humanites litterature philosophie, human litter philo]
+  llcer:
+    name: Langues, littératures et cultures étrangères et régionales
+    tracks: [specialite]
+    aliases: [llcer, llce, llcer anglais, llce anglais, llcer espagnol, llcer allemand, llcer italien, anglais monde contemporain]
+  philosophie:
+    name: Philosophie
+    tracks: [tronc_commun]
+    aliases: [philosophie, philo]
+  nsi:
+    name: Numérique et sciences informatiques
+    tracks: [specialite]
+    aliases: [nsi, numerique et sciences informatiques, numerique sciences informatiques, numerique sc inform]
+  si:
+    name: Sciences de l'ingénieur
+    tracks: [specialite]
+    aliases: [si, sciences de l ingenieur, sciences ingenieur]
+  snt:
+    name: Sciences numériques et technologie
+    tracks: [tronc_commun]
+    aliases: [snt, sciences numeriques et technologie, sciences numeriques technologie]
+  technologie:
+    name: Technologie
+    tracks: [college]
+    aliases: [technologie, techno]
+  anglais:
+    name: Anglais
+    tracks: [college, tronc_commun]
+    aliases: [anglais, english, lv1, lva]
+  espagnol:
+    name: Espagnol
+    tracks: [college, tronc_commun]
+    aliases: [espagnol, lv2, lvb]
+  allemand:
+    name: Allemand
+    tracks: [college, tronc_commun]
+    aliases: [allemand, lv1, lva, lv2, lvb]
+  italien:
+    name: Italien
+    tracks: [college, tronc_commun]
+    aliases: [italien, lv2, lvb]
+  latin:
+    name: Latin
+    tracks: [college, option]
+    aliases: [latin, lca latin, lca]
+  grec:
+    name: Grec ancien
+    tracks: [college, option]
+    aliases: [grec, grec ancien, lca grec, lca]
+  eps:
+    name: Éducation physique et sportive
+    tracks: [college, tronc_commun, option]
+    aliases: [eps, education physique et sportive, education physique sportive, ed physique sport]
+  arts_plastiques:
+    name: Arts plastiques
+    tracks: [college, specialite, option]
+    aliases: [arts plastiques, art plastique]
+  musique:
+    name: Éducation musicale
+    tracks: [college, specialite, option]
+    aliases: [education musicale, musique, chant choral]

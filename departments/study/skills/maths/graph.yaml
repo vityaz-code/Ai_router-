@@ -1,0 +1,83 @@
+# Граф понятий предмета. requires - что должно быть закрыто раньше (prérequis).
+# Понятие другого предмета - только явным мостом: "maths:derivation >= 0.85".
+# aliases ищутся в названиях контрольных и заданий, чтобы связать их с понятием.
+version: 1
+concepts:
+  calcul_litteral:
+    name: "Calcul littéral : développer, factoriser, identités remarquables"
+    level: seconde
+    aliases: [calcul litteral, factorisation, identites remarquables]
+  equations:
+    name: Équations et inéquations du premier degré
+    level: seconde
+    aliases: [equations, inequations]
+    requires: [calcul_litteral]
+  fonctions:
+    name: "Fonctions : image, antécédent, courbe, variations"
+    level: seconde
+    aliases: [generalites sur les fonctions, fonctions de reference]
+    requires: [equations]
+  droites:
+    name: "Droites du plan : coefficient directeur, équation de droite"
+    level: seconde
+    aliases: [equation de droite, equations de droites, droites du plan, coefficient directeur]
+    requires: [equations]
+  vecteurs:
+    name: Vecteurs du plan
+    level: seconde
+    aliases: [vecteurs, vecteur]
+    requires: [calcul_litteral]
+  probabilites:
+    name: Probabilités sur un ensemble fini
+    level: seconde
+    aliases: [probabilites]
+  second_degre:
+    name: Fonctions polynômes et équations du second degré
+    level: premiere
+    aliases: [second degre, trinome, discriminant]
+    requires: [equations, fonctions]
+  suites:
+    name: "Suites numériques : arithmétiques et géométriques"
+    level: premiere
+    aliases: [suites, suite arithmetique, suite geometrique]
+    requires: [fonctions]
+  derivation:
+    name: "Dérivation : nombre dérivé, tangente, fonction dérivée"
+    level: premiere
+    aliases: [derivation, derivee, derivees, nombre derive, tangente]
+    requires: [fonctions, droites, second_degre]
+  variations:
+    name: Variations et extremums d'une fonction par le signe de la dérivée
+    level: premiere
+    aliases: [variations, tableau de variations, extremum, optimisation]
+    requires: [derivation]
+  exponentielle:
+    name: Fonction exponentielle
+    level: premiere
+    aliases: [exponentielle]
+    requires: [variations]
+  trigonometrie:
+    name: "Trigonométrie : cercle trigonométrique, cosinus, sinus"
+    level: premiere
+    aliases: [trigonometrie, cercle trigonometrique]
+    requires: [fonctions]
+  produit_scalaire:
+    name: Produit scalaire
+    level: premiere
+    aliases: [produit scalaire]
+    requires: [vecteurs, trigonometrie]
+  probabilites_conditionnelles:
+    name: Probabilités conditionnelles et indépendance
+    level: premiere
+    aliases: [probabilites conditionnelles, arbre pondere, independance]
+    requires: [probabilites]
+  limites:
+    name: Limites de suites et de fonctions
+    level: terminale
+    aliases: [limites, limite, asymptote]
+    requires: [suites, exponentielle]
+  integration:
+    name: Primitives et calcul intégral
+    level: terminale
+    aliases: [primitives, integrales, integration, calcul integral]
+    requires: [variations, limites]

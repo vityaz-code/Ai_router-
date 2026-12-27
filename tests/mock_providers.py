@@ -1,4 +1,4 @@
-"""Мок API OpenAI, Anthropic и Gemini: те же пути и форматы SSE, что у настоящих.
+"""Мок API OpenAI, Anthropic, Gemini и Google Classroom: те же пути и форматы SSE, что у настоящих.
 
 Поведение задаёт POST /_mock: {"modes": {цель: режим}}, где цель - API или секрет аккаунта.
 Режимы: ok, 429, 500, 401, 400, cut (обрыв после части текста), slow (пауза между кусками).
@@ -18,6 +18,9 @@ DEFAULTS = {
     "facts": "FACTS: CHECKED\n- [OK] mock-lib 1.2 актуальна",  # проверка зависимостей
     "answer": None,  # текст исполнителя вместо "<провайдер> answer"
     "tokens": 100,
+    "courses": [],  # Classroom
+    "work": {},  # id курса -> courseWork
+    "submissions": {},
 }
 settings = dict(DEFAULTS)
 
@@ -229,3 +232,33 @@ async def google_token(request: Request):
 @app.post("/token-revoked")
 async def revoked_token():
     return JSONResponse({"error": "invalid_grant", "error_description": "mock"}, 400)
+
+
+# --- Google Classroom ---
+
+
+def classroom(request: Request, name: str, items: list[dict]):
+    """По одной записи на страницу, чтобы клиент обязан был листать."""
+    mode = modes.get("classroom", "ok")
+    if mode != "ok":
+        return JSONResponse({"error": {"code": int(mode), "message": "mock"}}, int(mode))
+    if request.headers.get("authorization") != "Bearer mock-access-token":
+        return JSONResponse({"error": {"code": 401}}, 401)
+    page = int(request.query_params.get("pageToken", 0))
+    more = {"nextPageToken": str(page + 1)} if page + 1 < len(items) else {}
+    return ({name: items[page : page + 1]} if items else {}) | more
+
+
+@app.get("/v1/courses")
+async def courses(request: Request):
+    return classroom(request, "courses", settings["courses"])
+
+
+@app.get("/v1/courses/{course}/courseWork")
+async def course_work(course: str, request: Request):
+    return classroom(request, "courseWork", settings["work"].get(course, []))
+
+
+@app.get("/v1/courses/{course}/courseWork/-/studentSubmissions")
+async def submissions(course: str, request: Request):
+    return classroom(request, "studentSubmissions", settings["submissions"].get(course, []))

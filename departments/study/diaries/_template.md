@@ -1,18 +1,18 @@
-# Тема: <название>
+# Carnet : <task-id>
 
-- Предмет:
-- Начата: <ГГГГ-ММ-ДД>
-- Срок:
-- Статус: в работе | ждёт | готово
+- Matière: <project>
+- Créé: <created>
 
-## Задание
+## Notion
 
-## Что разобрано
+<goal>
 
-## Проверенные факты и источники
+## Faits vérifiés (Gemini)
 
-## Журнал
+## Séances
 
-- <ГГГГ-ММ-ДД ЧЧ:ММ>
+## Erreurs et pièges
 
-## Следующий шаг
+## Prochaine étape
+
+Faire le diagnostic.

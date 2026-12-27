@@ -22,6 +22,7 @@ from dispatch import (
     estimate_tokens,
     prompt_size,
 )
+from facts import MARKER, FactsCheck, block, parse_facts
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import JSONResponse, PlainTextResponse
 from providers import Prompt
@@ -31,7 +32,6 @@ from state import Reservation, State
 from workspaces import InvalidPath, NotFound, Workspaces, split_path
 
 ROLE = "coding_primary"
-MARKER = "[UNVERIFIED]"
 MAX_CONTEXT_BYTES = 200 * 1024
 
 log = logging.getLogger("uvicorn.error")
@@ -113,32 +113,6 @@ class Task:
     request: TaskRequest
     diary: Diary | None
     files: str
-
-
-@dataclass(frozen=True)
-class DependencyCheck:
-    status: Literal["checked", "none", "unverified"]
-    reason: str | None = None
-    facts: str | None = None
-
-
-def parse_dependencies(text: str) -> DependencyCheck:
-    match = re.match(r"\W*FACTS:\W*(NONE|CHECKED)\b\W*?(?:\n|$)", text)
-    if not match:
-        return DependencyCheck("unverified", "invalid_verdict")
-    if match[1] == "NONE":
-        return DependencyCheck("none")
-    facts = text[match.end() :].strip()
-    if not facts:
-        return DependencyCheck("unverified", "invalid_verdict")
-    if MARKER in facts:
-        return DependencyCheck("unverified", "inconclusive", facts)
-    return DependencyCheck("checked", facts=facts)
-
-
-def block(text: str, tag: str) -> str:
-    match = re.search(rf"^<{tag}>[ \t]*\n(.*?)^</{tag}>[ \t]*$", text, re.S | re.M)
-    return match[1].strip() if match else ""
 
 
 def parse_changes(text: str) -> dict[str, str]:
@@ -276,18 +250,18 @@ class Pipeline:
 
     async def _check_dependencies(
         self, task: Task, task_id: str, reservation: Reservation
-    ) -> tuple[DependencyCheck, int]:
+    ) -> tuple[FactsCheck, int]:
         usage = 0
         if reservation.fact_check_allowed:
             prompt = self._dependency_prompt(task, task.diary.compact())
             text, finished = await self.dispatcher.ask_fact_checker(prompt, reservation)
             if text is None:
-                check = DependencyCheck("unverified", "gemini_unavailable")
+                check = FactsCheck("unverified", "gemini_unavailable")
             else:
                 usage = finished.prompt_tokens + finished.completion_tokens
-                check = parse_dependencies(text)
+                check = parse_facts(text)
         else:
-            check = DependencyCheck("unverified", "quota_exhausted")
+            check = FactsCheck("unverified", "quota_exhausted")
 
         if check.facts:
             entry = f"Зависимости проверены:\n{check.facts}"

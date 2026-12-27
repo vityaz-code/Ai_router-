@@ -80,6 +80,7 @@ class Credential:
 class Settings:
     department: str
     dispatcher_prompt: str
+    config_dir: Path
     department_dir: Path
     providers: dict[str, ProviderConfig]
     roles: dict[str, Role]
@@ -89,6 +90,7 @@ class Settings:
     state_dir: Path
     workspaces_dir: Path  # используется только в coding
     diaries_dir: Path
+    data_dir: Path  # используется только в study
 
     @property
     def share_limit(self) -> int:
@@ -197,6 +199,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     return Settings(
         department=department,
         dispatcher_prompt=prompt.read_text(encoding="utf-8"),
+        config_dir=config_dir,
         department_dir=department_dir,
         providers=tiers.providers,
         roles={n: r for n, r in tiers.roles.items() if department in r.departments},
@@ -206,4 +209,5 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         state_dir=Path(env.get("STATE_DIR", "/state")),
         workspaces_dir=Path(env.get("WORKSPACES_DIR", "/workspaces")),
         diaries_dir=Path(env.get("DIARIES_DIR", "/diaries")),
+        data_dir=Path(env.get("DATA_DIR", "/data")),
     )

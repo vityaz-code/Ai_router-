@@ -1,0 +1,51 @@
+version: 1
+concepts:
+  quantite_matiere:
+    name: "Quantité de matière, masse molaire et concentration"
+    level: seconde
+    aliases: [quantite de matiere, mole, masse molaire, concentration]
+  vecteur_vitesse:
+    name: "Description d'un mouvement : référentiel, vecteur position, vecteur vitesse"
+    level: seconde
+    aliases: [vecteur vitesse, referentiel, description du mouvement]
+    requires: ["maths:vecteurs >= 0.85"]
+  forces:
+    name: Modéliser une action par une force, principe d'inertie
+    level: seconde
+    aliases: [forces, principe d inertie]
+    requires: ["maths:vecteurs >= 0.85"]
+  somme_forces:
+    name: Somme des forces et variation du vecteur vitesse
+    level: premiere
+    aliases: [somme des forces, variation du vecteur vitesse, mouvement d un systeme]
+    requires: [vecteur_vitesse, forces]
+  energie_mecanique:
+    name: Travail d'une force, énergie cinétique, énergie mécanique
+    level: premiere
+    aliases: [energie mecanique, energie cinetique, travail d une force]
+    requires: [somme_forces]
+  avancement:
+    name: "Avancement d'une réaction, réactif limitant"
+    level: premiere
+    aliases: [tableau d avancement, reactif limitant, avancement]
+    requires: [quantite_matiere]
+  oxydoreduction:
+    name: Réactions d'oxydoréduction
+    level: premiere
+    aliases: [oxydoreduction, oxydo reduction, redox]
+    requires: [avancement]
+  titrage_colorimetrique:
+    name: Titrage avec suivi colorimétrique
+    level: premiere
+    aliases: [titrage, dosage]
+    requires: [oxydoreduction]
+  cinematique:
+    name: Vecteurs vitesse et accélération comme dérivées du vecteur position
+    level: terminale
+    aliases: [cinematique, vecteur acceleration]
+    requires: [somme_forces, "maths:derivation >= 0.85"]
+  lois_newton:
+    name: Deuxième loi de Newton et mouvement dans un champ uniforme
+    level: terminale
+    aliases: [lois de newton, deuxieme loi de newton, chute libre]
+    requires: [cinematique, "maths:integration >= 0.85"]

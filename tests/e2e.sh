@@ -99,15 +99,42 @@ else echo "FAIL  проекты и дневники видят: $MOUNTS"; FAILED
 # Так запускается внешний агент (departments/coding/README.md): ему виден один проект.
 AGENT=$(docker run --rm --network none --entrypoint sh -w /workspace \
   --mount type=volume,src=ai-hub-test_coding_workspaces,dst=/workspace,volume-subpath=project-a,volume-nocopy \
-  ai-hub/router:stage3 -c 'touch mine && ls; cat ../project-b/secret.txt /workspace/../project-b/secret.txt' 2>&1 || true)
+  ai-hub/router:stage4 -c 'touch mine && ls; cat ../project-b/secret.txt /workspace/../project-b/secret.txt' 2>&1 || true)
 check "агент пишет в свой проект" '^mine$' "$AGENT"
 if grep -q SECRET-B <<<"$AGENT"; then echo "FAIL  агент читает project-b"; FAILED=1; else echo "ok    агент не видит project-b"; fi
+
+study() {  # study ОТДЕЛ ПУТЬ [опции curl]
+  local token="GATEWAY_TOKEN_${1^^}"
+  curl -s -i --max-time 60 "$URL/v1/study/$2" -H "Authorization: Bearer ${!token}" \
+    -H "Content-Type: application/json" "${@:3}"
+}
+mock '{}'
+check "coding в /v1/study: 403" 'HTTP/1.1 403' "$(study coding subjects)"
+check "daily в /v1/study: 403" 'HTTP/1.1 403' "$(study daily step -d '{"subject":"maths"}')"
+check "Classroom пуст: ok" '"classroom":\{"status":"ok"' "$(study study sync -d '{}')"
+mock '{"modes": {"classroom": "401"}}'
+OUT=$(study study sync -d '{}')
+check "Classroom отклонил токен: auth_error" '"classroom":\{"status":"auth_error"' "$OUT"
+check "сбой не выдан за «нет новых задач»" '"no_new_tasks":null' "$OUT"
+DUE=$(date -u -d '+5 days' '+{"year":%-Y,"month":%-m,"day":%-d}')
+mock "{\"courses\": [{\"id\":\"1\",\"name\":\"Maths\"},{\"id\":\"2\",\"name\":\"LV2\"}], \"work\": {
+  \"1\": [{\"id\":\"1\",\"title\":\"DM 1\",\"dueDate\":$DUE}], \"2\": [{\"id\":\"2\",\"title\":\"Texte\",\"dueDate\":$DUE}]}}"
+OUT=$(study study sync -d '{"force":true}')
+check "новая домашка по maths" '"type":"new_homework".*"subject":"maths"' "$OUT"
+check "LV2 в карантине" '"reason":"ambiguous_subject"' "$(study study quarantine)"
+mock '{"modes": {"gemini": "500"}, "answer": "<question>\nQ\n</question>\n<expected>\nE\n</expected>"}'
+check "шаг без Gemini: [UNVERIFIED]" '"verification":"\[UNVERIFIED\]"' "$(study study step -d '{"subject":"maths"}')"
+check "carnet: [UNVERIFIED]" '\[UNVERIFIED\] vérification indisponible' "$(study study diaries/maths/calcul_litteral)"
+MOUNTS=$(docker inspect $(dc ps -q) --format '{{.Name}} {{range .Mounts}}{{.Name}} {{end}}' | grep -E 'study_(data|state)')
+if [ "$(wc -l <<<"$MOUNTS")" = 1 ] && grep -q router-study <<<"$MOUNTS"; then
+  echo "ok    volumes study смонтированы только в router-study"
+else echo "FAIL  volumes study видят: $MOUNTS"; FAILED=1; fi
 
 dc exec -T router-daily sh -c "touch -d '2 days ago' /data/tmp/old.txt; touch /data/tmp/new.txt"
 check "cleaner удаляет старое" "removed file '/data/tmp/old.txt'" "$(dc exec -T cleaner python ttl_cleaner.py --once)"
 check "cleaner не трогает свежее" '^new.txt$' "$(dc exec -T router-daily ls /data/tmp)"
 
-if dc logs 2>&1 | grep -qE "mock-[aog][0-9]|$GATEWAY_TOKEN_CODING|$GATEWAY_TOKEN_STUDY|$GATEWAY_TOKEN_DAILY"; then
+if dc logs 2>&1 | grep -qE "mock-[acog][0-9]|$GATEWAY_TOKEN_CODING|$GATEWAY_TOKEN_STUDY|$GATEWAY_TOKEN_DAILY"; then
   echo "FAIL  секреты в логах"; FAILED=1
 else echo "ok    секретов в логах нет"; fi
 docker stats --no-stream --format '      {{.Name}} {{.MemUsage}}' $(dc ps -q)
