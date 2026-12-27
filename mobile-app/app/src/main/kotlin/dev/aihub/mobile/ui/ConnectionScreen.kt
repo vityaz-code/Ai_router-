@@ -4,11 +4,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,31 +46,29 @@ fun ConnectionScreen(model: ConnectionModel, onAccounts: () -> Unit, onDone: () 
             }
         }
         Status(model)
-        Primary("Сохранить и проверить", model.busy == null, model::saveAndCheck)
+        Primary("Сохранить и проверить", model.busy == null, onClick = model::saveAndCheck)
         if (model.hasEndpoint) Section("Подключения сервера") {
             Muted("Ключи Claude, OpenAI и Gemini, входы в PRONOTE, Classroom и почту. Нужен ADMIN_TOKEN.")
-            TextButton(onAccounts) { Text("Открыть подключения") }
+            Action("Открыть подключения", onClick = onAccounts)
         }
         if (model.ready) {
-            TextButton(onDone, Modifier.fillMaxWidth()) { Text("К отделам") }
-            TextButton({ wiping = true }, Modifier.fillMaxWidth()) {
-                Text("Стереть всё с этого телефона", color = MaterialTheme.colorScheme.error)
+            Action("К отделам", onClick = onDone)
+            Section("Сброс") {
+                if (!wiping) Action("Стереть всё с этого телефона", color = MaterialTheme.colorScheme.error) { wiping = true }
+                else {
+                    Text("Удалятся адрес, токены, история Coding и Study и сообщения Daily. Данные на сервере останутся.")
+                    SlideToConfirm("Стереть", enabled = model.busy == null) { wiping = false; model.wipe() }
+                    Action("Отмена") { wiping = false }
+                }
             }
         }
     }
-    if (wiping) AlertDialog(
-        onDismissRequest = { wiping = false },
-        title = { Text("Стереть данные?") },
-        text = { Text("Удалятся адрес, токены, история Coding и Study и сообщения Daily. Данные на сервере останутся.") },
-        confirmButton = { TextButton({ wiping = false; model.wipe() }) { Text("Стереть") } },
-        dismissButton = { TextButton({ wiping = false }) { Text("Отмена") } },
-    )
 }
 
 @Composable
 private fun CheckRow(check: ConnectionModel.Check) = Row(
     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
-    Dot(check.ok)
+    Mark(check.ok)
     Muted(check.text)
 }

@@ -4,11 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -51,18 +48,16 @@ fun AccountsScreen(model: AccountsModel, onClose: () -> Unit) {
     }
     var school by rememberSaveable { mutableStateOf(false) }
     Page("Подключения", "Сохранённые ключи и пароли сервер не показывает: только статус.") {
-        TextButton(onClose) { Text("← Назад") }
+        Action("← Назад", onClick = onClose)
         Section("ADMIN_TOKEN") {
             if (model.hasToken) {
                 Muted("Сохранён на этом телефоне и зашифрован отдельным ключом.")
-                Row {
-                    TextButton(model::load, enabled = model.busy == null) { Text("Обновить статусы") }
-                    TextButton(model::removeToken, enabled = model.busy == null) { Text("Убрать с телефона") }
-                }
+                Action("Обновить статусы", enabled = model.busy == null, onClick = model::load)
+                SlideToConfirm("Убрать с телефона", enabled = model.busy == null, onConfirm = model::removeToken)
             } else {
                 Muted("Отдельный токен из .env на сервере. Токены отделов здесь не подходят.")
                 SecretInput(model.typedToken, "ADMIN_TOKEN") { model.typedToken = it }
-                Primary("Войти", model.busy == null && model.typedToken.isNotBlank(), model::saveToken)
+                Primary("Войти", model.busy == null && model.typedToken.isNotBlank(), onClick = model::saveToken)
             }
             if (model.active == null) Status(model)
         }
@@ -71,13 +66,13 @@ fun AccountsScreen(model: AccountsModel, onClose: () -> Unit) {
         if (school) for (item in School.entries) {
             val status = connections.study[item.id] ?: continue
             Target(
-                model, item, item.title, Form.of(item), status.configured == true,
+                model, item, item.title, Form.of(item), status.configured == true, { status.source == "app" },
                 { model.save(item, it) }, { model.test(item) },
             ) { SchoolRow(status) }
         } else for (item in Provider.entries) {
             val status = connections.providers[item.id] ?: continue
             Target(
-                model, item, item.title, Form.of(item), status.configured,
+                model, item, item.title, Form.of(item), status.configured, { status.holds(it) },
                 { model.save(item, it) }, { model.test(item) },
             ) { ProviderRows(status) }
         }
@@ -87,7 +82,7 @@ fun AccountsScreen(model: AccountsModel, onClose: () -> Unit) {
 /** Карточка одного подключения: статус, форма, кнопки и итог последнего действия. */
 @Composable
 private fun Target(
-    model: AccountsModel, target: Any, title: String, forms: List<Form>, configured: Boolean,
+    model: AccountsModel, target: Any, title: String, forms: List<Form>, configured: Boolean, replaces: (Form) -> Boolean,
     onSave: (Form) -> Unit, onTest: () -> Unit, status: @Composable () -> Unit,
 ) = Section(title) {
     var form by rememberSaveable(title) { mutableStateOf(forms.first()) }
@@ -98,13 +93,20 @@ private fun Target(
         else Input(model.value(target, field), field.label) { model.type(target, field, it) }
     }
     HINTS[target]?.let { Muted(it) }
+    val free = model.busy == null
+    val ready = free && model.complete(target, form)
+    // Введённое с телефона нельзя прочитать обратно, поэтому замена требует жеста. Первая запись - нет.
+    if (replaces(form)) SlideToConfirm("Сдвинь, чтобы заменить", enabled = ready) { onSave(form) }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        val free = model.busy == null
-        Button({ onSave(form) }, enabled = free && model.complete(target, form)) { Text("Сохранить") }
-        OutlinedButton(onTest, enabled = free && configured) { Text("Проверить") }
+        if (!replaces(form)) Primary("Сохранить", ready, wide = false) { onSave(form) }
+        Secondary("Проверить", free && configured, onTest)
     }
     if (model.active == target) Status(model)
 }
+
+/** На сервере уже есть такой же ключ, введённый с телефона. */
+private fun ProviderStatus.holds(form: Form) =
+    rows.any { it.account.source == "app" && (it.account.kind == "oauth") == (form == Form.GOOGLE_OAUTH) }
 
 @Composable
 private fun ProviderRows(status: ProviderStatus) {
@@ -128,7 +130,7 @@ private fun SchoolRow(status: SchoolStatus) {
 @Composable
 private fun StatusRow(status: String, title: String, detail: String? = null, updatedAt: String? = null, scope: String? = null) =
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (status != "unchecked" && status != "not_configured") Dot(status == "ok")
+        if (status != "unchecked" && status != "not_configured") Mark(status == "ok")
         Column {
             Text("$title: ${STATUS[status] ?: status}", style = MaterialTheme.typography.bodyLarge)
             val saved = updatedAt?.let { "изменено ${time(OffsetDateTime.parse(it).toInstant().toEpochMilli())}" }

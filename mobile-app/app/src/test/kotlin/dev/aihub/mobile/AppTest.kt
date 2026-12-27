@@ -1,22 +1,30 @@
 package dev.aihub.mobile
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
@@ -337,6 +345,64 @@ class AppTest {
         until { !app.connection.ready && app.connection.busy == null }
         assertNull(app.storage.token(Admin))
         assertFalse(app.accounts.hasToken)
+    }
+
+    @Test
+    fun `saved key is replaced only by a full slide`() {
+        openAccounts()
+        val field = Form.API_KEY.fields[0]
+        fun posts() = requests().count { it.method == "POST" && it.target == "/v1/admin/providers/anthropic" }
+        screen.runOnUiThread { app.accounts.type(Provider.ANTHROPIC, field, "sk-ant-first") }
+        click("Сохранить") // первого ключа с телефона ещё нет, жест не нужен
+        wait("С телефона …hone")
+        assertEquals(1, posts())
+        screen.onNodeWithText("OpenAI").performScrollTo() // ниже бегунка, поэтому он сам окажется над панелью
+        val slide = screen.onNodeWithText("Сдвинь, чтобы заменить")
+        slide.assertIsNotEnabled() // поле пустое
+        screen.runOnUiThread { app.accounts.type(Provider.ANTHROPIC, field, "sk-ant-second") }
+        slide.performClick()
+        assertEquals(0, posts())
+        slide(slide)
+        until { app.accounts.busy == null && app.accounts.value(Provider.ANTHROPIC, field) == "" }
+        assertEquals(1, posts())
+        shot("accounts-replace")
+    }
+
+    /** Ведёт бегунок до конца дорожки. */
+    private fun slide(track: SemanticsNodeInteraction) = track.performTouchInput {
+        down(Offset(30.dp.toPx(), centerY))
+        repeat(10) { moveBy(Offset(width * 0.1f, 0f)) }
+        up()
+    }
+
+    @Test
+    fun `daily is cleared by a slide and scrolled by the scale`() {
+        repeat(12) { app.storage.daily.add(DailyMessage(Author.USER, "Вопрос $it\n".repeat(4))) }
+        click("Daily")
+        wait("Вопрос 11")
+        screen.onAllNodesWithText("24 ч 01 мин", substring = true).assertCountEquals(0)
+        val scale = screen.onNodeWithContentDescription("Сообщения по времени")
+        scale.performTouchInput { click(Offset(12.dp.toPx(), centerY)) }
+        wait("Вопрос 0")
+        shot("daily-scale")
+        click("Удалить сейчас")
+        val track = screen.onNodeWithText("Удалить все сообщения")
+        track.performClick()
+        screen.waitForIdle()
+        assertEquals(12, dailyFiles())
+        slide(track)
+        until { dailyFiles() == 0 }
+        wait("удаляется с телефона через 24 часа")
+    }
+
+    @Test
+    fun `tabs switch by dragging the lens`() {
+        wait("Новая задача")
+        val tabs = Department.entries.map { screen.onNode(hasText(it.title) and isSelectable()) }
+        val step = tabs[1].fetchSemanticsNode().boundsInRoot.left - tabs[0].fetchSemanticsNode().boundsInRoot.left
+        tabs[0].performTouchInput { down(center); repeat(11) { moveBy(Offset(step * 0.2f, 0f)) }; up() }
+        wait("удаляется с телефона через 24 часа")
+        tabs[2].assertIsSelected()
     }
 
     @Test

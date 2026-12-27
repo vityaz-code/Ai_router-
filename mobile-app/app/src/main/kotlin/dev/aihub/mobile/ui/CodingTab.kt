@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,7 +34,7 @@ fun CodingTab(model: CodingModel) {
         if (model.projects?.isNotEmpty() == true) TaskForm(model)
         model.result?.let { Result(it) }
         if (model.diaries.isNotEmpty()) Section("Дневники задач") {
-            model.diaries.take(30).forEach { id -> TextButton({ model.openDiary(id) }) { Text(id) } }
+            model.diaries.take(30).forEach { id -> Action(id) { model.openDiary(id) } }
         }
         History(model.history, "coding-history.md", model::export)
     }
@@ -48,9 +47,9 @@ private fun Projects(model: CodingModel) = Section("Проект") {
     if (projects?.isEmpty() == true) Muted("Проектов пока нет. Создай первый.")
     Choice(projects.orEmpty().map { it to it }, model.project) { model.project = it }
     Input(name, "Новый проект: латиница, цифры, - и _") { name = it }
-    Row {
-        TextButton({ model.createProject(name); name = "" }, enabled = name.isNotBlank() && model.busy == null) { Text("Создать") }
-        TextButton(model::refresh, enabled = model.busy == null) { Text("Обновить") }
+    Actions {
+        Action("Создать", enabled = name.isNotBlank() && model.busy == null) { model.createProject(name); name = "" }
+        Action("Обновить", enabled = model.busy == null, onClick = model::refresh)
     }
 }
 
@@ -58,7 +57,7 @@ private fun Projects(model: CodingModel) = Section("Проект") {
 private fun TaskForm(model: CodingModel) = Section(if (model.continued == null) "Новая задача" else "Продолжение задачи") {
     model.continued?.let {
         Muted("Дневник: $it. Пустое поле - выполнить «Следующий шаг».")
-        TextButton(model::startNew) { Text("Начать другую задачу") }
+        Action("Начать другую задачу", onClick = model::startNew)
     }
     Input(model.instructions, if (model.continued == null) "Цель задачи" else "Указания", lines = 3) { model.instructions = it }
     Input(model.files, "Файлы проекта, по одному в строке", lines = 2) { model.files = it }
@@ -66,7 +65,7 @@ private fun TaskForm(model: CodingModel) = Section(if (model.continued == null) 
     if (model.execute) {
         Toggle("Записать файлы в проект", "Только если ответ целый и Gemini не нашёл ошибок", model.apply) { model.apply = it }
     }
-    Primary("Запустить", model.busy == null && model.project != null, model::runTask)
+    Primary("Запустить", model.busy == null && model.project != null, onClick = model::runTask)
 }
 
 @Composable
@@ -77,17 +76,18 @@ fun Toggle(title: String, hint: String, checked: Boolean, onChange: (Boolean) ->
         Text(title)
         Muted(hint)
     }
-    Switch(checked, onChange)
+    val haptics = rememberHaptics()
+    Switch(checked, { haptics.select(); onChange(it) })
 }
 
 @Composable
 private fun Result(result: TaskResult) = Section("Результат") {
-    Badge(Verification.of(result.verification))
-    // Метка уже показана значком, поэтому первая строка отчёта пропускается.
+    Verdict(Verification.of(result.verification))
+    // Метка уже показана выше, поэтому первая строка отчёта пропускается.
     MarkdownText(result.toMarkdown().substringAfter('\n'))
     for (change in result.changes) {
         var open by remember(change) { mutableStateOf(false) }
-        TextButton({ open = !open }) { Text(if (open) "Скрыть ${change.path}" else "Показать ${change.path}") }
+        Action(if (open) "Скрыть ${change.path}" else "Показать ${change.path}") { open = !open }
         if (open) MarkdownText("````\n${change.content}\n````")
     }
 }
@@ -101,8 +101,6 @@ private fun DiaryActions(model: CodingModel) {
     Section("Добавить запись") {
         Choice(listOf("next_step" to "Следующий шаг", "decisions" to "Решение", "done" to "Сделано"), section) { section = it }
         Input(text, "Текст", lines = 2) { text = it }
-        TextButton({ model.addEntry(diary.id, section, text); text = "" }, enabled = text.isNotBlank() && model.busy == null) {
-            Text("Записать")
-        }
+        Action("Записать", enabled = text.isNotBlank() && model.busy == null) { model.addEntry(diary.id, section, text); text = "" }
     }
 }

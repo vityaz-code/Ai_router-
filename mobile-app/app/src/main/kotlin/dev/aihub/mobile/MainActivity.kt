@@ -7,30 +7,41 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
 import dev.aihub.core.Department
+import dev.aihub.mobile.ui.Accent
 import dev.aihub.mobile.ui.AccountsScreen
 import dev.aihub.mobile.ui.CodingTab
 import dev.aihub.mobile.ui.ConnectionScreen
 import dev.aihub.mobile.ui.DailyTab
+import dev.aihub.mobile.ui.HapticLensTabs
 import dev.aihub.mobile.ui.HubTheme
+import dev.aihub.mobile.ui.LensItem
+import dev.aihub.mobile.ui.LocalDock
 import dev.aihub.mobile.ui.StudyTab
+import dev.aihub.mobile.ui.SurfaceLayer
+import dev.aihub.mobile.ui.backdropSource
+import dev.aihub.mobile.ui.rememberBackdrop
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -38,7 +49,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // Снимок экрана для списка недавних система хранит на диске дольше, чем живёт Daily.
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
-        setContent { HubTheme { Hub(application as HubApp) } }
+        setContent { Hub(application as HubApp) }
     }
 
     override fun onStart() {
@@ -56,37 +67,44 @@ private val ICONS = mapOf(
     Department.DAILY to R.drawable.ic_daily,
 )
 
+private const val LINK = "connection"
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Hub(app: HubApp) {
     var tab by rememberSaveable { mutableStateOf(Department.CODING) }
     var settings by rememberSaveable { mutableStateOf(!app.connection.ready) }
     var accounts by rememberSaveable { mutableStateOf(false) }
+    val linked = settings || accounts || !app.connection.ready
     BackHandler(settings && app.connection.ready) { settings = false }
-    Scaffold(bottomBar = {
-        NavigationBar {
-            for (department in Department.entries) NavigationBarItem(
-                selected = !settings && tab == department,
-                onClick = { tab = department; settings = false; accounts = false },
-                enabled = app.connection.ready,
-                icon = { Icon(painterResource(ICONS.getValue(department)), null) },
-                label = { Text(department.title) },
-            )
-            NavigationBarItem(
-                selected = settings,
-                onClick = { settings = true; accounts = false },
-                icon = { Icon(painterResource(R.drawable.ic_connection), null) },
-                label = { Text("Связь") },
-            )
-        }
-    }) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-            when {
-                accounts -> AccountsScreen(app.accounts) { accounts = false }
-                settings || !app.connection.ready ->
-                    ConnectionScreen(app.connection, onAccounts = { settings = true; accounts = true }) { settings = false }
-                tab == Department.CODING -> CodingTab(app.coding)
-                tab == Department.STUDY -> StudyTab(app.study)
-                else -> DailyTab(app.daily)
+    HubTheme(if (linked) Accent.CONNECTIONS else Accent.of(tab)) {
+        val backdrop = rememberBackdrop()
+        val typing = WindowInsets.isImeVisible
+        Scaffold(bottomBar = {
+            // При наборе панель всё равно закрыта клавиатурой.
+            // Ниже середины панели страница обрывается, чтобы строки не торчали из-под края.
+            val page = MaterialTheme.colorScheme.background
+            if (!typing) SurfaceLayer(Modifier.drawBehind { drawRect(page, Offset(0f, center.y)) }.navigationBarsPadding().padding(horizontal = 12.dp).padding(bottom = 8.dp), backdrop) {
+                val items = Department.entries.map { LensItem(it.id, it.title, ICONS.getValue(it), app.connection.ready) } +
+                    LensItem(LINK, "Связь", R.drawable.ic_connection)
+                HapticLensTabs(items, if (linked) LINK else tab.id, fill = true, track = Color.Transparent) { id ->
+                    accounts = false
+                    settings = id == LINK
+                    Department.entries.find { it.id == id }?.let { tab = it }
+                }
+            }
+        }) { padding ->
+            // Страница проходит под панелью: её видно сквозь стекло. Отступ снизу делает сама страница.
+            CompositionLocalProvider(LocalDock provides if (typing) 0.dp else padding.calculateBottomPadding()) {
+                Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).imePadding().backdropSource(backdrop)) {
+                    when {
+                        accounts -> AccountsScreen(app.accounts) { accounts = false }
+                        linked -> ConnectionScreen(app.connection, onAccounts = { settings = true; accounts = true }) { settings = false }
+                        tab == Department.CODING -> CodingTab(app.coding)
+                        tab == Department.STUDY -> StudyTab(app.study)
+                        else -> DailyTab(app.daily)
+                    }
+                }
             }
         }
     }

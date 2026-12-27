@@ -12,20 +12,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -63,13 +63,22 @@ fun DailyTab(model: DailyModel) {
     val count = messages.size + if (model.partial != null) 1 else 0
     LaunchedEffect(count) { if (count > 0) list.animateScrollToItem(count - 1) }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp), Arrangement.spacedBy(12.dp)) {
+    var clearing by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp + LocalDock.current),
+        Arrangement.spacedBy(12.dp),
+    ) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Text("Daily", style = MaterialTheme.typography.headlineMedium)
-            if (messages.isNotEmpty()) TextButton(model::clear, enabled = model.busy == null) { Text("Удалить сейчас") }
+            Title("Daily")
+            if (messages.isNotEmpty()) Action(if (clearing) "Отмена" else "Удалить сейчас", enabled = model.busy == null) { clearing = !clearing }
         }
-        Expiry(messages.firstOrNull()?.expiresAt?.minus(now))
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), list, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (clearing && messages.isNotEmpty()) {
+            SlideToConfirm("Удалить все сообщения", enabled = model.busy == null) { clearing = false; model.clear() }
+        }
+        val oldest = messages.firstOrNull()
+        Muted(if (oldest == null) "Всё здесь удаляется с телефона через 24 часа." else "Старые записи удалятся через ${left(oldest, now)}")
+        Timeline(messages, list, now)
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), list, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             items(messages, key = { it.id }) { Bubble(it, now) }
             model.partial?.let { text -> item(key = "partial") { MarkdownText(text.ifEmpty { "…" }) } }
         }
@@ -78,27 +87,33 @@ fun DailyTab(model: DailyModel) {
     }
 }
 
-/** Сколько осталось самой старой записи. */
+/** Часы экрана отстают до 15 секунд, поэтому у нового сообщения вышло бы больше 24 часов. */
+private fun left(stored: Stored<DailyMessage>, now: Long) = duration((stored.expiresAt - now).coerceAtMost(DailyStore.TTL_MILLIS))
+
+/** Шкала сообщений: деление - сообщение, ведёшь пальцем - листается переписка. Нужна, только когда есть что листать. */
 @Composable
-private fun Expiry(left: Long?) = Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-    if (left == null) {
-        Muted("Всё здесь удаляется с телефона через 24 часа.")
-        return@Column
-    }
-    Muted("Старые записи удалятся через ${duration(left)}")
-    LinearProgressIndicator({ left.toFloat() / DailyStore.TTL_MILLIS }, Modifier.fillMaxWidth(), drawStopIndicator = {})
+private fun Timeline(messages: List<Stored<DailyMessage>>, list: LazyListState, now: Long) {
+    val scope = rememberCoroutineScope()
+    val scrolls by remember(list) { derivedStateOf { list.canScrollForward || list.canScrollBackward } }
+    val top by remember(list) { derivedStateOf { if (list.canScrollForward) list.firstVisibleItemIndex else Int.MAX_VALUE } }
+    if (!scrolls || messages.size < 3) return
+    val index = minOf(top, messages.lastIndex)
+    TactileSlider(
+        index, messages.size, "Сообщения по времени",
+        "${index + 1} из ${messages.size}, ещё ${left(messages[index], now)}",
+    ) { scope.launch { list.scrollToItem(it) } }
 }
 
 @Composable
 private fun Bubble(stored: Stored<DailyMessage>, now: Long) {
     val message = stored.value
-    val left = "ещё ${duration(stored.expiresAt - now)}"
+    val left = "ещё ${left(stored, now)}"
     if (message.author == Author.USER) {
         Column(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End) {
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                     Text(message.text, style = MaterialTheme.typography.bodyLarge)
-                    message.attachment?.let { Muted("Файл: $it") }
+                    message.attachment?.let { Text("Файл: $it", style = MaterialTheme.typography.bodyMedium) }
                 }
             }
             Muted(if (message.failed) "нет полного ответа, $left" else left)
@@ -106,7 +121,7 @@ private fun Bubble(stored: Stored<DailyMessage>, now: Long) {
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             MarkdownText(message.text)
-            message.factCheck?.takeIf { it.status != "skipped" }?.let { Badge(Verification.of(it.status)) }
+            message.factCheck?.takeIf { it.status != "skipped" }?.let { Verdict(Verification.of(it.status)) }
             Muted(if (message.failed) "ответ оборван, $left" else left)
         }
     }
@@ -116,6 +131,7 @@ private fun Bubble(stored: Stored<DailyMessage>, now: Long) {
 private fun Composer(model: DailyModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberHaptics()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {
             val file = withContext(Dispatchers.IO) { runCatching { read(context, uri) }.getOrNull() }
@@ -124,19 +140,22 @@ private fun Composer(model: DailyModel) {
     }
     OutlinedTextField(
         model.draft, { model.draft = it }, Modifier.fillMaxWidth(),
-        placeholder = { Text("Спроси что-нибудь") }, maxLines = 6, shape = MaterialTheme.shapes.large,
+        placeholder = { Text("Спроси что-нибудь") }, maxLines = 6, shape = MaterialTheme.shapes.medium,
     )
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         val file = model.attachment
         FilterChip(file != null, { if (file == null) picker.launch(arrayOf("*/*")) else model.detach() }, {
-            Text(if (file == null) "Файл" else "${file.name.take(12)} ×", maxLines = 1)
+            ChipText(if (file == null) "Файл" else "${file.name.take(12)} ×")
         })
-        FilterChip(model.factCheck, { model.factCheck = !model.factCheck }, { Text("Фактчек") })
+        FilterChip(model.factCheck, { haptics.select(); model.factCheck = !model.factCheck }, { ChipText("Фактчек") })
         Row(Modifier.weight(1f), Arrangement.End) {
-            Button(model::send, enabled = model.busy == null && model.draft.isNotBlank()) { Text("Отправить", maxLines = 1) }
+            Primary("Отправить", model.busy == null && model.draft.isNotBlank(), wide = false, onClick = model::send)
         }
     }
 }
+
+@Composable
+private fun ChipText(text: String) = Text(text, style = MaterialTheme.typography.labelMedium, maxLines = 1)
 
 /** Имя и содержимое. Читается не больше предела, чтобы видеофайл не занял всю память. */
 private fun read(context: Context, uri: Uri): Pair<String, ByteArray> {

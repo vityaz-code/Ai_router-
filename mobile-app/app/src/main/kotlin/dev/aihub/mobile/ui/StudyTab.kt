@@ -5,9 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,7 +60,7 @@ private fun Learn(model: StudyModel) {
     model.step?.let { CurrentStep(model, it) }
     Section("Предмет") {
         Choice(model.subjects.orEmpty().map { it.id to it.name }, model.subjectId) { model.subjectId = it }
-        TextButton(model::refresh, enabled = model.busy == null) { Text("Обновить") }
+        Action("Обновить", enabled = model.busy == null, onClick = model::refresh)
     }
     val subject = model.subject ?: return
     if (subject.concepts.isEmpty()) {
@@ -76,14 +74,14 @@ private fun Learn(model: StudyModel) {
 @Composable
 private fun ConceptRow(model: StudyModel, subject: Subject, concept: Concept) = Column {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-        Text(concept.name, Modifier.weight(1f))
-        Muted(if (concept.closed) "закрыта" else percent(concept.mastery))
+        Text(concept.name, Modifier.weight(1f).alignByBaseline())
+        Muted(if (concept.closed) "закрыта" else percent(concept.mastery), Modifier.alignByBaseline())
     }
-    LinearProgressIndicator({ concept.mastery.toFloat() }, Modifier.fillMaxWidth(), drawStopIndicator = {})
+    ScaleBar(concept.mastery.toFloat())
     concept.recheck?.let { Muted("Перепроверка: ${it.reason}") }
-    Row {
-        TextButton({ model.nextStep(subject.id, concept.id) }, enabled = model.busy == null) { Text("Заниматься") }
-        TextButton({ model.openDiary(subject.id, concept.id, concept.name) }, enabled = model.busy == null) { Text("Дневник") }
+    Actions {
+        Action("Заниматься", enabled = model.busy == null) { model.nextStep(subject.id, concept.id) }
+        Action("Дневник", enabled = model.busy == null) { model.openDiary(subject.id, concept.id, concept.name) }
     }
 }
 
@@ -96,7 +94,7 @@ private fun CurrentStep(model: StudyModel, step: Step) = Section(step.name ?: "�
             step.requires.forEach { Text("• $it") }
         }
         else -> {
-            Badge(Verification.of(step.verification))
+            Verdict(Verification.of(step.verification))
             if (step.requestedConcept != null && step.requestedConcept != step.concept) {
                 Notice("До темы «${step.requestedConcept}» не закрыта эта: начинаем с неё.")
             }
@@ -108,14 +106,14 @@ private fun CurrentStep(model: StudyModel, step: Step) = Section(step.name ?: "�
     val graded = model.graded
     if (step.stepId != null && graded?.status != "graded") {
         Input(model.answer, "Твой ответ", lines = 4) { model.answer = it }
-        Primary("Отправить ответ", model.busy == null, model::sendAnswer)
+        Primary("Отправить ответ", model.busy == null, onClick = model::sendAnswer)
     }
     if (graded != null) {
-        Badge(Verification.of(graded.verification))
+        Verdict(Verification.of(graded.verification))
         MarkdownText(graded.toMarkdown().substringAfter('\n'))
         Text("Мастерство: ${percent(graded.mastery)}${if (graded.closed) ", тема закрыта" else ""}")
     }
-    TextButton(model::closeStep) { Text("Убрать") }
+    Action("Убрать", onClick = model::closeStep)
 }
 
 // --- школа ---
@@ -163,7 +161,7 @@ private fun School(model: StudyModel) {
         Primary("Опросить школу", model.busy == null) { model.runSync(false) }
         if (loaded?.report?.sources?.values?.any { it.status == "auth_error" } == true) {
             Muted("После отказа во входе сервер ждёт час, чтобы школа не заблокировала аккаунт.")
-            TextButton({ model.runSync(true) }, enabled = model.busy == null) { Text("Я обновил данные входа, повторить сейчас") }
+            Action("Я обновил данные входа, повторить сейчас", enabled = model.busy == null) { model.runSync(true) }
         }
     }
     if (model.quarantine.isNotEmpty()) Section("Карантин") { model.quarantine.forEach { Quarantined(model, it) } }
@@ -186,7 +184,7 @@ private fun subjectName(model: StudyModel, id: String?) = model.subjects?.find {
 private fun SourceRow(name: String, source: SourceStatus, sinceLoaded: Long) = Row(
     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
-    if (source.status != "not_configured") Dot(!source.stale)
+    if (source.status != "not_configured") Mark(!source.stale)
     Column {
         Text("$name: ${STATUSES[source.status] ?: source.status}")
         source.ageSeconds?.let {
@@ -224,14 +222,12 @@ private fun Quarantined(model: StudyModel, entry: QuarantineEntry) = Column(vert
         null -> Unit
         else -> Choice(entry.options.map { it.id to it.label }, value) { value = it }
     }
-    Row {
+    Actions {
         val free = model.busy == null
         if (action != null) {
-            TextButton({ model.resolve(entry, action, value?.trim(), remember) }, enabled = free && !value.isNullOrBlank()) {
-                Text(if (action == "merge") "Объединить" else "Назначить")
-            }
+            Action(if (action == "merge") "Объединить" else "Назначить", enabled = free && !value.isNullOrBlank()) { model.resolve(entry, action, value?.trim(), remember) }
         }
-        if ("separate" in entry.actions) TextButton({ model.resolve(entry, "separate", null, false) }, enabled = free) { Text("Отдельное") }
-        TextButton({ model.resolve(entry, "discard", null, false) }, enabled = free) { Text("Убрать") }
+        if ("separate" in entry.actions) Action("Отдельное", enabled = free) { model.resolve(entry, "separate", null, false) }
+        Action("Убрать", enabled = free) { model.resolve(entry, "discard", null, false) }
     }
 }

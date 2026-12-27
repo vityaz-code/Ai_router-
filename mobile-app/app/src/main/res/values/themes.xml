@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="icon_background">#F0EEE6</color>
-    <style name="Theme.AiHub" parent="android:Theme.Material.Light.NoActionBar" />
+    <color name="icon_background">#14171A</color>
+    <!-- Совпадает с фоном из Color.kt: при запуске нет вспышки другого цвета. -->
+    <color name="window">#E6EAED</color>
+    <style name="Theme.AiHub" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+    </style>
 </resources>

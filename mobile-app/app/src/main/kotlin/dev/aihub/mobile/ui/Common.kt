@@ -4,14 +4,26 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlowRowScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -19,16 +31,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,11 +50,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -60,29 +79,48 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Высота нижней панели: страница уходит под неё, но прокручивается целиком. */
+val LocalDock = compositionLocalOf { 0.dp }
+
+/** Поле или кнопка в фокусе не остаются под панелью. */
+@OptIn(ExperimentalFoundationApi::class)
+private class AboveDock(private val dock: Float) : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) =
+        super.calculateScrollDistance(offset, size, (containerSize - dock).coerceAtLeast(0f))
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Page(title: String, subtitle: String? = null, content: @Composable ColumnScope.() -> Unit) = Column(
-    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
-    verticalArrangement = Arrangement.spacedBy(14.dp),
-) {
-    Column {
-        Text(title, style = MaterialTheme.typography.headlineMedium)
-        subtitle?.let { Muted(it) }
+fun Page(title: String, subtitle: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    val dock = LocalDock.current
+    val pixels = with(LocalDensity.current) { dock.toPx() }
+    CompositionLocalProvider(LocalBringIntoViewSpec provides remember(pixels) { AboveDock(pixels) }) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 24.dp + dock),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Title(title)
+                subtitle?.let { Muted(it) }
+            }
+            content()
+        }
     }
-    content()
 }
 
 @Composable
-fun Section(title: String? = null, content: @Composable ColumnScope.() -> Unit) = Card(
-    Modifier.fillMaxWidth(),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-) {
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        title?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
+fun Title(text: String, modifier: Modifier = Modifier) =
+    Text(text, modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+
+/** Раздел страницы: линия, подзаголовок и содержимое. Без рамки и фона, поэтому карточек в карточках нет. */
+@Composable
+fun Section(title: String? = null, content: @Composable ColumnScope.() -> Unit) =
+    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+        HorizontalDivider()
+        title?.let { Text(it, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium) }
         content()
     }
-}
 
 @Composable
 fun Muted(text: String, modifier: Modifier = Modifier) = Text(
@@ -110,16 +148,52 @@ fun SecretInput(
     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
 )
 
+/** Кнопка чуть проседает под пальцем. Масштаб меняется при рисовании, соседи не двигаются. */
 @Composable
-fun Primary(text: String, enabled: Boolean = true, onClick: () -> Unit) =
-    Button(onClick, Modifier.fillMaxWidth(), enabled) { Text(text, Modifier.padding(vertical = 4.dp)) }
+private fun Modifier.press(source: InteractionSource): Modifier {
+    val down by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (down && LocalEffects.current.motion) 0.97f else 1f, LocalEffects.current.settle(), label = "press")
+    return graphicsLayer { scaleX = scale; scaleY = scale }
+}
+
+@Composable
+fun Primary(text: String, enabled: Boolean = true, wide: Boolean = true, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    Button(onClick, (if (wide) Modifier.fillMaxWidth() else Modifier).heightIn(min = 52.dp).press(source), enabled, MaterialTheme.shapes.medium, interactionSource = source) {
+        Text(text, maxLines = 1)
+    }
+}
+
+@Composable
+fun Secondary(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    OutlinedButton(
+        onClick, Modifier.heightIn(min = 52.dp).press(source), enabled, MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, if (enabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant),
+        interactionSource = source,
+    ) {
+        Text(text, maxLines = 1)
+    }
+}
+
+/** Второстепенное действие: текст цветом акцента, выровненный по краю страницы. */
+@Composable
+fun Action(text: String, enabled: Boolean = true, color: Color = MaterialTheme.colorScheme.primary, onClick: () -> Unit) = TextButton(
+    onClick, enabled = enabled, shape = MaterialTheme.shapes.small,
+    colors = ButtonDefaults.textButtonColors(contentColor = color), contentPadding = PaddingValues(vertical = 8.dp),
+) { Text(text) }
+
+@Composable
+fun Actions(content: @Composable FlowRowScope.() -> Unit) =
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp), content = content)
 
 /** Ход запроса и ошибка: одинаково на всех вкладках. */
 @Composable
 fun Status(model: Model) {
     model.busy?.let {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            // Без анимаций крутилка застыла бы на месте, хватает текста.
+            if (LocalEffects.current.motion) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             Muted(it)
         }
     }
@@ -135,30 +209,23 @@ fun Notice(
     Text(text, Modifier.padding(12.dp), color, style = MaterialTheme.typography.bodyMedium)
 }
 
+/** Метка проверки ответа. Это смысл, а не украшение: [UNVERIFIED] обязана быть видна. */
 @Composable
-fun Badge(verification: Verification) {
+fun Verdict(verification: Verification) {
     val scheme = MaterialTheme.colorScheme
-    val (background, color) = when (verification) {
-        Verification.VERIFIED -> Color(0xFFDDE9D8) to Color(0xFF274A1D)
-        Verification.UNVERIFIED -> Color(0xFFF7E4B8) to Color(0xFF5C3F00)
-        Verification.DISPUTED -> scheme.errorContainer to scheme.onErrorContainer
-        Verification.SKIPPED -> scheme.surfaceContainerHighest to scheme.onSurfaceVariant
+    val color = when (verification) {
+        Verification.VERIFIED -> LocalSignals.current.good
+        Verification.UNVERIFIED -> LocalSignals.current.warn
+        Verification.DISPUTED -> scheme.error
+        Verification.SKIPPED -> scheme.onSurfaceVariant
     }
-    Surface(shape = MaterialTheme.shapes.small, color = background) {
-        Text(
-            verification.label, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color,
-            style = MaterialTheme.typography.labelMedium,
-        )
-    }
+    Text(verification.label, color = color, style = MaterialTheme.typography.labelLarge)
 }
 
-/** Выбор одного значения. Строка прокручивается, если не помещается. */
+/** Выбор одного значения. */
 @Composable
-fun <T> Choice(options: List<Pair<T, String>>, selected: T?, onSelect: (T) -> Unit) = Row(
-    Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
-) {
-    options.forEach { (value, label) -> FilterChip(value == selected, { onSelect(value) }, { Text(label) }) }
-}
+fun <T> Choice(options: List<Pair<T, String>>, selected: T?, onSelect: (T) -> Unit) =
+    HapticLensTabs(options.map { (value, label) -> LensItem(value, label) }, selected, onSelect = onSelect)
 
 @Composable
 fun MarkdownText(text: String) {
@@ -170,7 +237,7 @@ fun MarkdownText(text: String) {
             for (span in Markdown.spans(value)) {
                 val style = SpanStyle(
                     fontWeight = if (span.bold) FontWeight.SemiBold else null,
-                    fontFamily = if (span.code) FontFamily.Monospace else null,
+                    fontFamily = if (span.code) Mono else null,
                     background = if (span.code) scheme.surfaceContainerHigh else Color.Unspecified,
                 )
                 withStyle(style) { append(span.text) }
@@ -182,8 +249,7 @@ fun MarkdownText(text: String) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (block in blocks) when (block) {
                 is Block.Heading -> {
-                    val type = MaterialTheme.typography
-                    Text(block.text, style = if (block.level <= 2) type.titleLarge else type.titleMedium)
+                    Text(block.text, style = MaterialTheme.typography.titleMedium)
                 }
                 is Block.Paragraph -> Inline(block.text)
                 is Block.Item -> Row(Modifier.padding(start = (block.depth * 16).dp)) {
@@ -194,7 +260,7 @@ fun MarkdownText(text: String) {
                 is Block.Code -> Surface(Modifier.fillMaxWidth(), MaterialTheme.shapes.small, scheme.surfaceContainerHigh) {
                     Text(
                         block.text, Modifier.horizontalScroll(rememberScrollState()).padding(12.dp),
-                        style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, softWrap = false,
+                        style = MaterialTheme.typography.bodySmall, fontFamily = Mono, softWrap = false,
                     )
                 }
             }
@@ -217,15 +283,15 @@ fun SaveButton(label: String, fileName: String, content: () -> String) {
             }
         }
     }
-    TextButton({ launcher.launch(fileName) }) { Text(if (failed) "Не удалось сохранить, повторить" else label) }
+    Action(if (failed) "Не удалось сохранить, повторить" else label) { launcher.launch(fileName) }
 }
 
 @Composable
 fun DiaryPage(diary: OpenDiary, model: Model, onClose: () -> Unit, extra: @Composable ColumnScope.() -> Unit = {}) {
     BackHandler(onBack = onClose)
     Page(diary.title) {
-        Row {
-            TextButton(onClose) { Text("← Назад") }
+        Actions {
+            Action("← Назад", onClick = onClose)
             SaveButton("Сохранить .md", "${diary.id}.md") { diary.text }
         }
         Status(model)
@@ -244,14 +310,25 @@ fun History(entries: List<HistoryEntry>, fileName: String, export: () -> String)
     var open by remember { mutableStateOf<HistoryEntry?>(null) }
     Section("История на этом телефоне") {
         for (entry in entries.take(20)) {
-            TextButton({ open = entry.takeIf { it != open } }) { Text("${time(entry.at)}  ${entry.title}") }
+            Action("${time(entry.at)}  ${entry.title}") { open = entry.takeIf { it != open } }
             if (entry == open) MarkdownText(entry.text)
         }
         SaveButton("Экспорт всей истории", fileName, export)
     }
 }
 
+/** Работает или нет: галочка или восклицательный знак. Форма разная, поэтому понятно и без цвета. */
 @Composable
-fun Dot(ok: Boolean) = Surface(
-    Modifier.size(8.dp), MaterialTheme.shapes.small, if (ok) Color(0xFF5B8C4A) else MaterialTheme.colorScheme.error,
-) {}
+fun Mark(ok: Boolean) {
+    val color = if (ok) LocalSignals.current.good else MaterialTheme.colorScheme.error
+    Canvas(Modifier.size(16.dp)) {
+        val stroke = 2.dp.toPx()
+        if (ok) {
+            drawLine(color, Offset(size.width * 0.12f, size.height * 0.55f), Offset(size.width * 0.4f, size.height * 0.82f), stroke, StrokeCap.Round)
+            drawLine(color, Offset(size.width * 0.4f, size.height * 0.82f), Offset(size.width * 0.9f, size.height * 0.22f), stroke, StrokeCap.Round)
+        } else {
+            drawLine(color, Offset(center.x, size.height * 0.14f), Offset(center.x, size.height * 0.58f), stroke, StrokeCap.Round)
+            drawCircle(color, stroke * 0.65f, Offset(center.x, size.height * 0.85f))
+        }
+    }
+}
