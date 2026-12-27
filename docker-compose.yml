@@ -23,7 +23,8 @@ services:
     image: ai-hub/gateway:stage4
     mem_limit: 128m
     ports:
-      - "127.0.0.1:8080:8080"
+      # Для WireGuard - адрес сервера внутри VPN. Не 0.0.0.0: HTTP без TLS виден всей сети.
+      - "${GATEWAY_BIND:-127.0.0.1}:8080:8080"
     environment:
       GATEWAY_TOKEN_CODING: ${GATEWAY_TOKEN_CODING:?set it in .env}
       GATEWAY_TOKEN_STUDY: ${GATEWAY_TOKEN_STUDY:?set it in .env}

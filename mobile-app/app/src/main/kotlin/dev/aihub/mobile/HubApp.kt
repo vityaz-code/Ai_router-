@@ -1,0 +1,86 @@
+package dev.aihub.mobile
+
+import android.app.Application
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import dev.aihub.core.Department
+import dev.aihub.core.Storage
+import java.io.File
+import java.security.KeyStore
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+
+/**
+ * Хранилище и модели живут, пока жив процесс, а не экран: задача на несколько минут
+ * не обрывается от поворота телефона или кнопки "Назад".
+ */
+open class HubApp : Application() {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    val storage by lazy { Storage(File(filesDir, "hub"), ::departmentKey, ::now) }
+    val connection by lazy { ConnectionModel(this) }
+    val coding by lazy { CodingModel(this) }
+    val study by lazy { StudyModel(this) }
+    val daily by lazy { DailyModel(this) }
+
+    /** Подменяются в тестах: в Robolectric нет Android Keystore. */
+    protected open fun departmentKey(department: Department): SecretKey = KeystoreKeys.get(department)
+    open fun now(): Long = System.currentTimeMillis()
+
+    override fun onCreate() {
+        super.onCreate()
+        DailyCleanup.schedule(this)
+    }
+}
+
+/** Отдельный неизвлекаемый ключ AES-256 на каждый отдел. */
+object KeystoreKeys {
+    private const val PROVIDER = "AndroidKeyStore"
+    private val cache = ConcurrentHashMap<Department, SecretKey>()
+
+    fun get(department: Department): SecretKey = synchronized(this) {
+        cache.getOrPut(department) {
+            val alias = "aihub.${department.id}"
+            val store = KeyStore.getInstance(PROVIDER).apply { load(null) }
+            store.getKey(alias, null) as SecretKey? ?: generate(alias)
+        }
+    }
+
+    private fun generate(alias: String): SecretKey {
+        val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER).apply { init(spec) }.generateKey()
+    }
+}
+
+/** Фоновая очистка Daily раз в час, в том числе после перезагрузки и без сети. */
+class DailyCleanup(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {
+    override fun doWork(): Result {
+        val app = applicationContext as HubApp
+        app.storage.daily.purge()
+        app.daily.reload()
+        return Result.success()
+    }
+
+    companion object {
+        const val NAME = "daily-cleanup"
+
+        fun schedule(context: Context) {
+            val request = PeriodicWorkRequestBuilder<DailyCleanup>(1, TimeUnit.HOURS).build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+        }
+    }
+}

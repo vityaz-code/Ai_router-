@@ -1,0 +1,278 @@
+package dev.aihub.mobile
+
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ApplicationProvider
+import androidx.work.ListenableWorker
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.testing.TestListenableWorkerBuilder
+import com.github.takahirom.roborazzi.captureRoboImage
+import dev.aihub.core.Author
+import dev.aihub.core.DailyMessage
+import dev.aihub.core.DailyStore
+import dev.aihub.core.Department
+import dev.aihub.core.Endpoint
+import dev.aihub.core.Token
+import java.io.File
+import java.util.concurrent.TimeUnit
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestRule
+import org.junit.runner.RunWith
+import org.junit.runners.model.Statement
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** Настоящий экран приложения поверх подменного gateway. */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(RobolectricTestRunner::class)
+class AppTest {
+    private val app get() = ApplicationProvider.getApplicationContext<TestApp>()
+    private val gateway = FakeGateway()
+    private val screen = createAndroidComposeRule<MainActivity>()
+
+    /** Данные готовятся до запуска Activity. Тест "first run" начинает с пустого телефона. */
+    private val setup = TestRule { base, description ->
+        object : Statement() {
+            override fun evaluate() {
+                gateway.server.start()
+                if (!description.methodName.startsWith("first run")) {
+                    app.storage.endpoint = Endpoint.parse(gateway.url)
+                    Department.entries.forEach { app.storage.setToken(it, Token.parse(tokenOf(it))) }
+                }
+                base.evaluate()
+            }
+        }
+    }
+
+    @get:Rule
+    val rules: RuleChain = RuleChain.outerRule(setup).around(screen)
+
+    @After
+    fun stop() = gateway.server.close()
+
+    private fun wait(text: String) = screen.waitUntilAtLeastOneExists(hasText(text, substring = true), 10_000)
+    private fun until(done: () -> Boolean) = screen.waitUntil(10_000) {
+        screen.waitForIdle() // выполняет то, что ждёт в главном потоке
+        done()
+    }
+    private fun click(text: String) = screen.onAllNodesWithText(text).onFirst().performSemanticsAction(SemanticsActions.OnClick)
+    private fun type(field: String, text: String) =
+        screen.onNode(hasText(field) and hasSetTextAction()).performTextInput(text)
+    private fun shot(name: String) = screen.onRoot().captureRoboImage("build/screenshots/$name.png")
+    private fun requests() = generateSequence { gateway.server.takeRequest(0, TimeUnit.SECONDS) }.toList()
+    private fun dailyFiles() = File(app.filesDir, "hub/daily/data").walk().filter { it.isFile }.count()
+
+    @Test
+    fun `first run connects and checks every token`() {
+        screen.onNodeWithText("Подключение").assertExists()
+        screen.onNode(hasText("Daily") and !hasSetTextAction()).assertIsNotEnabled() // вкладка закрыта
+        type("http://100.64.0.1:8080", "8.8.8.8:8080")
+        type("Coding", tokenOf(Department.CODING))
+        click("Сохранить и проверить")
+        wait("Это публичный адрес")
+        assertNull(app.storage.endpoint)
+
+        screen.runOnUiThread { app.connection.endpoint = gateway.url }
+        type("Study", tokenOf(Department.STUDY))
+        type("Daily", tokenOf(Department.CODING).replace("coding-", "daily--")) // чужому токену gateway откажет
+        click("Сохранить и проверить")
+        wait("Gateway отвечает")
+        wait("Токен принят, квота израсходована на 12%")
+        wait("Доступ запрещён")
+        shot("connection")
+        screen.onNode(hasText("Daily") and !hasSetTextAction()).assertIsEnabled()
+        // Токен не остаётся на экране и не отправляется при проверке адреса
+        screen.onAllNodesWithText("coding-token", substring = true).assertCountEquals(0)
+        assertNull(requests().first { it.target == "/healthz" }.headers["Authorization"])
+    }
+
+    @Test
+    fun `coding runs a task and keeps the marker`() {
+        wait("Новая задача")
+        type("Цель задачи", "Добавить кэш")
+        type("Файлы проекта, по одному в строке", "src/app.py\n src/x.py ")
+        click("Запустить")
+        wait("[UNVERIFIED] не проверено")
+        screen.onNodeWithText("Показать src/cache.py").performScrollTo()
+        shot("coding")
+        val body = requests().single { it.target == "/v1/coding/tasks" }.body!!.utf8()
+        assertTrue(body, Regex(""""task_id":"phone-\d{8}-\d{6}","goal":"Добавить кэш","files":\["src/app.py","src/x.py"]""") in body)
+        assertTrue("[UNVERIFIED]" in app.storage.coding.export())
+
+        click("task-1")
+        wait("Добавить запись")
+        shot("diary")
+        click("Продолжить эту задачу")
+        wait("Продолжение задачи")
+        click("Запустить")
+        until { app.storage.coding.history().size == 2 }
+        val second = requests().single { it.target == "/v1/coding/tasks" }.body!!.utf8()
+        assertTrue(second, "\"task_id\":\"task-1\"" in second && "goal" !in second)
+    }
+
+    @Test
+    fun `lost connection points to the diary`() {
+        wait("Новая задача")
+        gateway.server.close()
+        type("Цель задачи", "Добавить кэш")
+        click("Запустить")
+        wait("её ход записан в дневнике phone-")
+        assertEquals("Добавить кэш", app.coding.instructions) // текст не потерян
+    }
+
+    @Test
+    fun `study shows freshness, quarantine and an adaptive step`() {
+        click("Study")
+        wait("Программа Франции, premiere")
+        click("Школа · 1")
+        wait("PRONOTE: вход отклонён или токен протух")
+        screen.onNodeWithText("Данные устарели: последний успех 2 дн назад", substring = true).assertExists()
+        screen.onNodeWithText("Почта: нет подключения").assertExists()
+        click("Опросить школу")
+        wait("Есть ли новое, неизвестно")
+        shot("study-school")
+        screen.onNodeWithText("Другой срок: Classroom 2027-01-02").assertExists()
+        click("Espagnol")
+        click("Назначить")
+        until { app.study.busy == null }
+        val decision = requests().single { it.target == "/v1/study/quarantine" && it.method == "POST" }.body!!.utf8()
+        assertEquals("""{"id":"aaaaaaaaaaaa","action":"assign","subject":"espagnol"}""", decision)
+
+        click("Занятие")
+        click("Mathématiques")
+        click("Следующий шаг")
+        wait("Calculer")
+        screen.onNodeWithText("[UNVERIFIED] не проверено").assertExists()
+        shot("study-step")
+        type("Твой ответ", "f'(2) = 7")
+        click("Отправить ответ")
+        wait("Мастерство: 60%")
+        assertNull(app.storage.study.get("step"))
+    }
+
+    @Test
+    fun `open question survives restart`() {
+        click("Study")
+        wait("Mathématiques")
+        click("Mathématiques")
+        click("Следующий шаг")
+        wait("Calculer")
+        val restarted = StudyModel(app)
+        assertEquals("0123456789ab", restarted.step?.stepId)
+    }
+
+    @Test
+    fun `daily answers, shows the timer and forgets after 24 hours`() {
+        click("Daily")
+        wait("удаляется с телефона через 24 часа")
+        type("Спроси что-нибудь", "Как заварить чай?")
+        screen.runOnUiThread { app.daily.attach("список.txt", "DAILY-FILE".toByteArray()) }
+        click("Отправить")
+        wait("[UNVERIFIED] не проверено")
+        wait("Файл: список.txt")
+        screen.onNodeWithText("Старые записи удалятся через 24 ч 00 мин").assertExists()
+        app.clock.addAndGet(5 * 3_600_000 + 60_000)
+        screen.mainClock.advanceTimeBy(20_000)
+        wait("Старые записи удалятся через 18 ч 59 мин")
+        shot("daily")
+        assertEquals(3, dailyFiles())
+
+        // Daily не попадает в историю и экспорт других отделов
+        for (store in listOf(app.storage.coding, app.storage.study)) {
+            assertTrue(store.history().isEmpty())
+            assertFalse(Regex("чай|чайник|DAILY-FILE") in store.export())
+        }
+
+        // Экран открыт в момент истечения срока
+        app.clock.addAndGet(DailyStore.TTL_MILLIS)
+        screen.mainClock.advanceTimeBy(20_000)
+        wait("удаляется с телефона через 24 часа")
+        screen.onAllNodesWithText("Как заварить чай?").assertCountEquals(0)
+        until { dailyFiles() == 0 }
+    }
+
+    @Test
+    fun `opening the app removes expired daily records`() {
+        screen.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        app.storage.daily.add(DailyMessage(Author.USER, "x", "f"), "file")
+        app.clock.addAndGet(DailyStore.TTL_MILLIS)
+        assertEquals(2, dailyFiles())
+        screen.activityRule.scenario.moveToState(Lifecycle.State.RESUMED) // открыта вкладка Coding
+        until { dailyFiles() == 0 }
+    }
+
+    @Test
+    fun `wipe returns to the connection screen`() {
+        app.storage.coding.remember("t", "x")
+        click("Связь")
+        click("Стереть всё с этого телефона")
+        click("Стереть")
+        until { !app.connection.ready && app.connection.busy == null }
+        assertNull(app.storage.token(Department.CODING))
+        assertTrue(app.storage.coding.history().isEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = "+night")
+    fun `dark theme`() {
+        click("Study")
+        wait("Mathématiques")
+        click("Mathématiques")
+        wait("Перепроверка")
+        shot("study-dark")
+    }
+}
+
+/** Фоновая очистка без открытого экрана. */
+@RunWith(RobolectricTestRunner::class)
+class DailyCleanupTest {
+    private val app get() = ApplicationProvider.getApplicationContext<TestApp>()
+
+    @Test
+    fun `worker deletes only expired daily records`() {
+        app.storage.coding.remember("t", "coding")
+        app.storage.daily.add(DailyMessage(Author.USER, "old", "f"), "file")
+        app.clock.addAndGet(DailyStore.TTL_MILLIS / 2)
+        app.storage.daily.add(DailyMessage(Author.USER, "new"))
+        app.clock.addAndGet(DailyStore.TTL_MILLIS / 2)
+
+        val result = TestListenableWorkerBuilder<DailyCleanup>(app).build().doWork()
+        assertEquals(ListenableWorker.Result.success(), result)
+        assertEquals(1, File(app.filesDir, "hub/daily/data").list()!!.size)
+        assertEquals(listOf("new"), app.daily.messages.map { it.value.text })
+        assertEquals(1, app.storage.coding.history().size)
+    }
+
+    @Test
+    fun `cleanup is scheduled every hour without conditions`() {
+        DailyCleanup.schedule(app)
+        DailyCleanup.schedule(app) // второй запуск приложения не создаёт дубль
+        val work = WorkManager.getInstance(app).getWorkInfosForUniqueWork(DailyCleanup.NAME).get().single()
+        assertEquals(WorkInfo.State.ENQUEUED, work.state)
+        assertEquals(TimeUnit.HOURS.toMillis(1), work.periodicityInfo?.repeatIntervalMillis)
+        assertEquals(androidx.work.Constraints.NONE, work.constraints)
+    }
+}

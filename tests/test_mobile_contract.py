@@ -1,0 +1,46 @@
+"""Kotlin-клиент из mobile-app против настоящих gateway и router.
+
+Нужна JDK 21, поэтому по умолчанию пропускается: MOBILE_CONTRACT=1 pytest test_mobile_contract.py
+"""
+
+import os
+import subprocess
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from conftest import ROOT
+from test_stack import TOKENS, make_stack  # noqa: F401
+
+pytestmark = pytest.mark.skipif(not os.environ.get("MOBILE_CONTRACT"), reason="needs a JDK")
+
+ANSWERS = {
+    "coding": '<summary>\nok\n</summary>\n<file path="a.txt">\ntext\n</file>',
+    # Один ответ на оба запроса: и шаг, и оценка находят в нём свои блоки.
+    "study": "<question>\nQ\n</question>\n<expected>\nE\n</expected>\n"
+    "<scores>\nmethode: 0.5\n</scores>\n<feedback>\nBien\n</feedback>",
+    "daily": None,
+}
+
+
+@pytest.mark.parametrize("scenario", ANSWERS)
+def test_client_speaks_the_real_contract(make_stack, mock, monkeypatch, scenario):  # noqa: F811
+    if scenario == "study":
+        oauth = f'{{"client_id":"i","client_secret":"s","refresh_token":"r","token_uri":"{mock.url}/token"}}'
+        monkeypatch.setenv("CLASSROOM_OAUTH", oauth)
+        monkeypatch.setenv("CLASSROOM_BASE_URL", mock.url)
+    stack = make_stack(budget=10_000_000)
+    due = datetime.now(UTC) + timedelta(days=5)
+    due = {"year": due.year, "month": due.month, "day": due.day}
+    mock.set(
+        {"gemini": "500"} if scenario == "study" else {},
+        answer=ANSWERS[scenario],
+        courses=[{"id": "1", "name": "Maths"}, {"id": "2", "name": "LV2"}],
+        work={c: [{"id": c, "title": f"DM {c}", "dueDate": due}] for c in ("1", "2")},
+    )
+    env = os.environ | {"AIHUB_CONTRACT": stack.url, "AIHUB_SCENARIO": scenario}
+    env |= {f"AIHUB_TOKEN_{d.upper()}": token for d, token in TOKENS.items()}
+    command = ["./gradlew", ":core:test", "--tests", "*ContractTest", "--console=plain"]
+    result = subprocess.run(
+        command, cwd=ROOT / "mobile-app", env=env, capture_output=True, text=True, timeout=600
+    )
+    assert result.returncode == 0, result.stdout[-3000:]

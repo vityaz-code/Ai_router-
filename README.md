@@ -1,6 +1,6 @@
-# ai-hub, этап 4
+# ai-hub, этап 5
 
-Три изолированных отдела (coding, study, daily), роутинг в Claude, OpenAI и Gemini с ротацией аккаунтов, обязательный фактчекинг через Gemini, квоты и SSE. У coding есть изолированные проекты, дневники и запуск задач: [departments/coding/README.md](departments/coding/README.md). У study - предметы французской программы, синхронизация с PRONOTE, Classroom и почтой, адаптивное обучение: [departments/study/README.md](departments/study/README.md).
+Три изолированных отдела (coding, study, daily), роутинг в Claude, OpenAI и Gemini с ротацией аккаунтов, обязательный фактчекинг через Gemini, квоты и SSE. У coding есть изолированные проекты, дневники и запуск задач: [departments/coding/README.md](departments/coding/README.md). У study - предметы французской программы, синхронизация с PRONOTE, Classroom и почтой, адаптивное обучение: [departments/study/README.md](departments/study/README.md). Для телефона есть Android-клиент: [mobile-app/README.md](mobile-app/README.md).
 
 ```
 клиент -> 127.0.0.1:8080 gateway -+- coding_net - router-coding - coding_egress -> API провайдеров
@@ -24,6 +24,26 @@ docker compose up -d --build --wait
 ```
 
 Обновление с этапа 1: сохрани свой `.env`, добавь в него аккаунты из `.env.example`, строки `PROVIDER_MODE` и `STUB_FAIL_PROVIDERS` удали. С этапа 2 или 3 достаточно `docker compose up -d --build --wait`; школьные источники study подключаются новыми строками из `.env.example`. Остановка: `docker compose down`; с флагом `-v` удалятся и данные отделов.
+
+## Доступ с телефона
+
+Gateway слушает только `127.0.0.1:8080`, наружу порт не открывается. Телефон подключается через VPN:
+
+```bash
+# Tailscale: gateway остаётся на 127.0.0.1
+sudo tailscale serve --bg --tcp 8080 tcp://127.0.0.1:8080
+
+# или WireGuard: адрес сервера внутри туннеля в .env, затем docker compose up -d gateway
+GATEWAY_BIND=10.8.0.1
+```
+
+APK собирается так (нужны JDK 21 и Android SDK), результат в `mobile-app/dist/`:
+
+```bash
+cd mobile-app && ./setup-sdk.sh && ANDROID_HOME=~/android-sdk ./build-apk.sh
+```
+
+Подпись release, запуск после перезагрузки и хранение данных на телефоне: [mobile-app/README.md](mobile-app/README.md).
 
 ## Аккаунты
 
