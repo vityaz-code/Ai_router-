@@ -1,6 +1,7 @@
 package dev.aihub.mobile
 
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
@@ -23,11 +24,15 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.TestListenableWorkerBuilder
 import com.github.takahirom.roborazzi.captureRoboImage
+import dev.aihub.core.Admin
 import dev.aihub.core.Author
 import dev.aihub.core.DailyMessage
 import dev.aihub.core.DailyStore
 import dev.aihub.core.Department
 import dev.aihub.core.Endpoint
+import dev.aihub.core.Form
+import dev.aihub.core.Provider
+import dev.aihub.core.School
 import dev.aihub.core.Token
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -233,6 +238,105 @@ class AppTest {
         until { !app.connection.ready && app.connection.busy == null }
         assertNull(app.storage.token(Department.CODING))
         assertTrue(app.storage.coding.history().isEmpty())
+    }
+
+    private fun openAccounts() {
+        click("Связь")
+        click("Открыть подключения")
+        wait("Токены отделов здесь не подходят")
+        type("ADMIN_TOKEN", tokenOf(Admin))
+        click("Войти")
+        wait("вход отклонён")
+    }
+
+    @Test
+    fun `admin token is checked before it is stored`() {
+        click("Связь")
+        click("Открыть подключения")
+        type("ADMIN_TOKEN", tokenOf(Department.CODING))
+        click("Войти")
+        wait("Это токен отдела")
+        assertTrue(requests().none { it.target.startsWith("/v1/admin") }) // чужой токен даже не отправлен
+        screen.runOnUiThread { app.accounts.typedToken = "w".repeat(40) }
+        click("Войти")
+        wait("Доступ запрещён")
+        assertNull(app.storage.token(Admin))
+        screen.onAllNodesWithText("Модели").assertCountEquals(0)
+
+        screen.runOnUiThread { app.accounts.typedToken = tokenOf(Admin) }
+        click("Войти")
+        wait("Обновить статусы")
+        assertEquals(tokenOf(Admin), app.storage.token(Admin)?.value)
+        assertEquals("", app.accounts.typedToken)
+        click("Убрать с телефона")
+        wait("Отдельный токен из .env")
+        assertNull(app.storage.token(Admin))
+    }
+
+    @Test
+    fun `new provider key is sent once and disappears from the screen`() {
+        openAccounts()
+        screen.onAllNodesWithText("Проверить")[2].assertIsNotEnabled() // у Gemini ключа ещё нет
+        val key = "sk-ant-from-the-phone"
+        val input = screen.onAllNodes(hasText("API-ключ") and hasSetTextAction()).onFirst()
+        input.performTextInput(key)
+        val shown = input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        assertEquals("•".repeat(key.length), shown)
+        shot("accounts-typing")
+        click("Сохранить")
+        wait("С телефона …hone: сохранено, проверки ещё не было")
+        assertTrue(Provider.entries.all { app.accounts.value(it, Form.API_KEY.fields[0]) == "" })
+        val sent = requests().filter { key in it.body?.utf8().orEmpty() }
+        assertEquals(listOf("/v1/admin/providers/anthropic"), sent.map { it.target })
+        assertFalse(File(app.filesDir, "hub").walk().filter { it.isFile }.any { key in it.readText(Charsets.ISO_8859_1) })
+        click("Проверить")
+        wait("С телефона …hone: работает")
+        shot("accounts")
+    }
+
+    @Test
+    fun `school password stays in the form only until it is accepted`() {
+        openAccounts()
+        click("Школа")
+        wait("Почта (IMAP)")
+        val fields = Form.IMAP.fields.associateBy { it.name }
+        fun fill(name: String, value: String) = screen.runOnUiThread { app.accounts.type(School.IMAP, fields.getValue(name), value) }
+        fill("host", "imap.example.com")
+        fill("user", "v.dupont@example.com")
+        fill("password", "SECRET")
+        fill("senders", "@ac-paris.fr")
+        val reply = gateway.replies.remove("POST /v1/admin/study/imap")!!
+        fun save() = screen.onAllNodesWithText("Сохранить")[2].performSemanticsAction(SemanticsActions.OnClick)
+        save()
+        wait("Ошибка 404")
+        assertEquals("SECRET", app.accounts.value(School.IMAP, fields.getValue("password"))) // можно повторить
+        gateway.replies["POST /v1/admin/study/imap"] = reply
+        save()
+        wait("С телефона, v…@example.com")
+        assertTrue(fields.values.all { app.accounts.value(School.IMAP, it) == "" })
+        val body = requests().last { it.target == "/v1/admin/study/imap" }.body!!.utf8()
+        assertEquals("""{"host":"imap.example.com","user":"v.dupont@example.com","password":"SECRET","senders":"@ac-paris.fr"}""", body)
+        screen.onAllNodesWithText("Проверить")[2].performSemanticsAction(SemanticsActions.OnClick)
+        wait("login rejected")
+        screen.onNodeWithText("Почта (IMAP)").performScrollTo()
+        shot("accounts-school")
+    }
+
+    @Test
+    fun `leaving the screen drops unfinished secrets`() {
+        openAccounts()
+        val field = Form.API_KEY.fields[0]
+        screen.runOnUiThread { app.accounts.type(Provider.OPENAI, field, "sk-unfinished") }
+        click("Study")
+        wait("Программа Франции")
+        assertEquals("", app.accounts.value(Provider.OPENAI, field))
+        click("Связь")
+        wait("Адрес gateway") // снова экран связи, а не подключения
+        click("Стереть всё с этого телефона")
+        click("Стереть")
+        until { !app.connection.ready && app.connection.busy == null }
+        assertNull(app.storage.token(Admin))
+        assertFalse(app.accounts.hasToken)
     }
 
     @Test

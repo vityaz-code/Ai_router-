@@ -10,12 +10,14 @@ from conftest import ACCOUNT_ENV, ROOT, base_env, free_port, start_server, wait_
 
 DEPARTMENTS = ("coding", "study", "daily")
 TOKENS = {d: f"{d}-token-".ljust(40, "x") for d in DEPARTMENTS}
+ADMIN_TOKEN = "admin-token-".ljust(40, "x")
 ROLES = {"coding": "coding_primary", "study": "study_explain", "daily": "daily_fast"}
 
 
 class Stack:
-    def __init__(self, url, tmp_path, processes):
+    def __init__(self, url, tmp_path, processes, router_urls, start):
         self.url, self.tmp_path, self.processes = url, tmp_path, processes
+        self.router_urls, self.start = router_urls, start
         self.client = httpx.Client(base_url=url, trust_env=False, timeout=30)
 
     def headers(self, department, **extra):
@@ -31,6 +33,12 @@ class Stack:
             "/v1/chat/completions", json=body, headers=self.headers(department, **(headers or {}))
         )
 
+    def restart(self, department):
+        self.processes[department].terminate()
+        self.processes[department].wait()
+        self.start(department)
+        wait_ready(self.router_urls[department], self.processes[department])
+
     def quota(self, department):
         return self.client.get("/v1/quota", headers=self.headers(department)).json()
 
@@ -43,11 +51,13 @@ def make_stack(mock, config_dir, tmp_path):
         if quotas:
             write_quotas(config_dir, **quotas)
         ports = {d: free_port() for d in DEPARTMENTS}
+        urls = {d: f"http://127.0.0.1:{p}" for d, p in ports.items()}
         env = base_env(mock.url) | {"CONFIG_DIR": str(config_dir)}
-        for department, port in ports.items():
+        router_env = {}
+        for department in DEPARTMENTS:
             state = tmp_path / f"state-{department}"
             state.mkdir()
-            router_env = (
+            router_env[department] = (
                 env
                 | ACCOUNT_ENV
                 | {
@@ -56,28 +66,31 @@ def make_stack(mock, config_dir, tmp_path):
                     "STATE_DIR": str(state),
                 }
             )
-            if department == "coding":
-                for name in ("workspaces", "diaries"):
-                    (tmp_path / name).mkdir()
-                    router_env[f"{name.upper()}_DIR"] = str(tmp_path / name)
-            if department == "study":
-                router_env["DATA_DIR"] = str(tmp_path / "data")
+        for name in ("workspaces", "diaries"):
+            (tmp_path / name).mkdir()
+            router_env["coding"][f"{name.upper()}_DIR"] = str(tmp_path / name)
+        router_env["study"]["DATA_DIR"] = str(tmp_path / "data")
+
+        def start(department):
             args = ["--factory", "app:create_app", "--app-dir", str(ROOT / "router")]
+            log = tmp_path / f"{department}.log"
             processes[department] = start_server(
-                args, port, router_env, tmp_path / f"{department}.log"
+                args, ports[department], router_env[department], log
             )
+
+        for department in DEPARTMENTS:
+            start(department)
         gateway_port = free_port()
         gateway_env = env | {f"GATEWAY_TOKEN_{d.upper()}": t for d, t in TOKENS.items()}
-        gateway_env["ROUTER_URLS"] = json.dumps(
-            {d: f"http://127.0.0.1:{p}" for d, p in ports.items()}
-        )
+        gateway_env["ADMIN_TOKEN"] = ADMIN_TOKEN
+        gateway_env["ROUTER_URLS"] = json.dumps(urls)
         args = ["--factory", "app:create_app", "--app-dir", str(ROOT / "gateway")]
         processes["gateway"] = start_server(
             args, gateway_port, gateway_env, tmp_path / "gateway.log"
         )
         for name, port in (*ports.items(), ("gateway", gateway_port)):
             wait_ready(f"http://127.0.0.1:{port}", processes[name])
-        return Stack(f"http://127.0.0.1:{gateway_port}", tmp_path, processes)
+        return Stack(f"http://127.0.0.1:{gateway_port}", tmp_path, processes, urls, start)
 
     yield make
     for process in processes.values():

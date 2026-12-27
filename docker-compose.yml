@@ -29,6 +29,8 @@ services:
       GATEWAY_TOKEN_CODING: ${GATEWAY_TOKEN_CODING:?set it in .env}
       GATEWAY_TOKEN_STUDY: ${GATEWAY_TOKEN_STUDY:?set it in .env}
       GATEWAY_TOKEN_DAILY: ${GATEWAY_TOKEN_DAILY:?set it in .env}
+      # Только здесь: router'ы его не получают.
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
     volumes:
       - ./config:/config:ro
     networks: [edge, coding_net, study_net, daily_net]
@@ -135,8 +137,8 @@ volumes:
   # Дневники, материалы, карта мастерства, карантин: только router-study.
   study_data:
   daily_tmp:
-  # Учёт квот и cooldown (SQLite): только числа. В study_state лежит ещё и сменяемый
-  # токен PRONOTE, если выбран вход по QR.
+  # Учёт квот и cooldown (SQLite) и connections.json с ключами, введёнными из приложения.
+  # Школьные входы и сменяемый токен PRONOTE есть только в study_state.
   coding_state:
   study_state:
   daily_state:

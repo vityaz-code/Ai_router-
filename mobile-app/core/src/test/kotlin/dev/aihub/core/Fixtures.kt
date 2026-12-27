@@ -12,7 +12,7 @@ const val DAY = 86_400_000L
 class Phone {
     var now = START
     val root: File = Files.createTempDirectory("aihub").toFile()
-    val keys: Map<Department, SecretKey> = Department.entries.associateWith {
+    val keys: Map<Owner, SecretKey> = (Department.entries + Admin).associateWith {
         KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     }
     var storage = open()
@@ -22,4 +22,4 @@ class Phone {
     fun files(path: String): List<File> = File(root, path).walk().filter { it.isFile }.toList()
 }
 
-fun token(department: Department) = Token.parse("${department.id}-token-".padEnd(40, 'x'))
+fun token(owner: Owner) = Token.parse("${owner.id}-token-".padEnd(40, 'x'))

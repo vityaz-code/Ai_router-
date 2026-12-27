@@ -4,20 +4,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.aihub.core.Admin
+import dev.aihub.core.AdminApi
 import dev.aihub.core.ApiException
 import dev.aihub.core.ApiJson
 import dev.aihub.core.Attachment
 import dev.aihub.core.CodingApi
 import dev.aihub.core.ConnectionApi
+import dev.aihub.core.Connections
 import dev.aihub.core.DailyApi
 import dev.aihub.core.DailyChat
 import dev.aihub.core.DailyMessage
 import dev.aihub.core.Decision
 import dev.aihub.core.Department
 import dev.aihub.core.Endpoint
+import dev.aihub.core.Field
+import dev.aihub.core.Form
 import dev.aihub.core.Graded
 import dev.aihub.core.HistoryEntry
+import dev.aihub.core.Provider
+import dev.aihub.core.ProviderStatus
 import dev.aihub.core.QuarantineEntry
+import dev.aihub.core.School
+import dev.aihub.core.SchoolStatus
 import dev.aihub.core.Step
 import dev.aihub.core.Stored
 import dev.aihub.core.StudyApi
@@ -82,7 +91,8 @@ class ConnectionModel(app: HubApp) : Model(app) {
         private set
     val checks = mutableStateMapOf<Department, Check>()
 
-    private var hasEndpoint by mutableStateOf(app.storage.endpoint != null)
+    var hasEndpoint by mutableStateOf(app.storage.endpoint != null)
+        private set
 
     /** Состояние Compose, а не чтение с диска: от него зависит доступность вкладок. */
     val ready get() = hasEndpoint && saved.isNotEmpty()
@@ -142,9 +152,102 @@ class ConnectionModel(app: HubApp) : Model(app) {
         checks.clear()
         health = null
         saved = emptySet()
+        app.accounts.forget()
         app.coding.forget()
         app.study.forget()
         app.daily.forget()
+    }
+}
+
+/** Подключения сервера: ключи моделей и школьные входы. Введённое хранится только в памяти до отправки. */
+class AccountsModel(app: HubApp) : Model(app) {
+    var typedToken by mutableStateOf("")
+    var hasToken by mutableStateOf(app.storage.token(Admin) != null)
+        private set
+    var connections by mutableStateOf<Connections?>(null)
+        private set
+
+    /** Карточка, к которой относятся busy и error: Provider, School или null для всего экрана. */
+    var active by mutableStateOf<Any?>(null)
+        private set
+    private val typed = mutableStateMapOf<Pair<Any, String>, String>()
+
+    fun value(target: Any, field: Field) = typed[target to field.name].orEmpty()
+    fun type(target: Any, field: Field, value: String) {
+        typed[target to field.name] = value
+    }
+
+    fun complete(target: Any, form: Form) = form.complete(values(target, form))
+    private fun values(target: Any, form: Form) = form.fields.associate { it.name to value(target, it) }
+
+    private fun api(token: Token? = app.storage.token(Admin)): AdminApi {
+        val endpoint = app.storage.endpoint
+        require(endpoint != null && token != null) { "Укажи адрес gateway и ADMIN_TOKEN" }
+        return AdminApi(endpoint, token)
+    }
+
+    private fun act(target: Any?, label: String, block: suspend () -> Unit) {
+        if (busy != null) return
+        active = target
+        run(label, block)
+    }
+
+    /** Токен сохраняется, только если gateway его принял. */
+    fun saveToken() = act(null, "Проверяю ADMIN_TOKEN") {
+        val token = Token.parse(typedToken)
+        require(Department.entries.none { app.storage.token(it)?.value == token.value }) {
+            "Это токен отдела. ADMIN_TOKEN - отдельный, из .env на сервере"
+        }
+        connections = api(token).connections()
+        app.storage.setToken(Admin, token)
+        typedToken = ""
+        hasToken = true
+    }
+
+    fun load() {
+        if (hasToken) act(null, "Загружаю статусы") { connections = api().connections() }
+    }
+
+    fun save(provider: Provider, form: Form) = act(provider, "Сохраняю") {
+        update(provider, api().save(provider, form.body(values(provider, form))))
+        clear(provider, form)
+    }
+
+    fun save(school: School, form: Form) = act(school, "Сохраняю") {
+        update(school, api().save(school, form.body(values(school, form))))
+        clear(school, form)
+    }
+
+    fun test(provider: Provider) = act(provider, "Проверяю ключ") { update(provider, api().test(provider)) }
+
+    fun test(school: School) = act(school, "Проверяю вход") { update(school, api().test(school)) }
+
+    private fun clear(target: Any, form: Form) = form.fields.forEach { typed.remove(target to it.name) }
+
+    private fun update(provider: Provider, status: ProviderStatus) {
+        connections = connections?.let { it.copy(providers = it.providers + (provider.id to status)) }
+    }
+
+    private fun update(school: School, status: SchoolStatus) {
+        connections = connections?.let { it.copy(study = it.study + (school.id to status)) }
+    }
+
+    /** Экран закрыт: недописанные секреты не остаются в памяти. */
+    fun forgetInput() {
+        typed.clear()
+        typedToken = ""
+        error = null
+    }
+
+    fun removeToken() {
+        app.storage.setToken(Admin, null)
+        forget()
+    }
+
+    fun forget() {
+        forgetInput()
+        hasToken = false
+        connections = null
     }
 }
 

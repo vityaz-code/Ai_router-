@@ -12,7 +12,6 @@ import hashlib
 import imaplib
 import json
 import logging
-import os
 import re
 import ssl
 from collections.abc import Mapping
@@ -27,6 +26,7 @@ import httpx2
 from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2.credentials import Credentials
+from secret_store import write_private
 from study_subjects import normalize, words
 
 PARIS = ZoneInfo("Europe/Paris")
@@ -201,11 +201,8 @@ class PronoteConnector:
     def _save_token(self, client) -> None:
         if not self.config.get("token"):
             return
-        temporary = self.token_path.with_suffix(".tmp")
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as file:
-            json.dump({"seed": self.fingerprint, "credentials": client.export_credentials()}, file)
-        temporary.replace(self.token_path)
+        saved = {"seed": self.fingerprint, "credentials": client.export_credentials()}
+        write_private(self.token_path, saved)
 
     def _read(self, pronotepy, client, window: Window) -> Fetched:
         result = Fetched([])
@@ -270,7 +267,8 @@ class ClassroomConnector:
 
     def __init__(self, oauth: dict[str, str], base_url: str):
         self.base_url = base_url
-        self.fingerprint = fingerprint(oauth["client_id"], oauth["refresh_token"])
+        secrets = ("client_id", "client_secret", "refresh_token")
+        self.fingerprint = fingerprint(*(oauth[name] for name in secrets))
         self.credentials = Credentials(
             token=None,
             refresh_token=oauth["refresh_token"],

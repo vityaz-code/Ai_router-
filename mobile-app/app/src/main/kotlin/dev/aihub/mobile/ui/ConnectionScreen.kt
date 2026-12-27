@@ -17,13 +17,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.aihub.core.Department
 import dev.aihub.mobile.ConnectionModel
 
 @Composable
-fun ConnectionScreen(model: ConnectionModel, onDone: () -> Unit) {
+fun ConnectionScreen(model: ConnectionModel, onAccounts: () -> Unit, onDone: () -> Unit) {
     var wiping by remember { mutableStateOf(false) }
     Page("Подключение", "Gateway доступен только внутри твоей VPN: Tailscale или WireGuard.") {
         Section("Адрес gateway") {
@@ -40,20 +39,20 @@ fun ConnectionScreen(model: ConnectionModel, onDone: () -> Unit) {
         Section("Токены отделов") {
             Muted("У каждого отдела свой токен и свой ключ шифрования на телефоне. Лишний отдел можно не заполнять.")
             for (department in Department.entries) {
-                OutlinedTextField(
-                    model.typed[department].orEmpty(), { model.typed[department] = it }, Modifier.fillMaxWidth(),
-                    label = { Text(department.title) },
-                    placeholder = { Text(if (department in model.saved) "сохранён, введи новый для замены" else "GATEWAY_TOKEN_${department.name}") },
-                    supportingText = if (department in model.saved) ({ Text("Токен сохранён") }) else null,
-                    singleLine = true, shape = MaterialTheme.shapes.medium,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                )
+                SecretInput(
+                    model.typed[department].orEmpty(), department.title,
+                    if (department in model.saved) "сохранён, введи новый для замены" else "GATEWAY_TOKEN_${department.name}",
+                    if (department in model.saved) "Токен сохранён" else null,
+                ) { model.typed[department] = it }
                 model.checks[department]?.let { CheckRow(it) }
             }
         }
         Status(model)
         Primary("Сохранить и проверить", model.busy == null, model::saveAndCheck)
+        if (model.hasEndpoint) Section("Подключения сервера") {
+            Muted("Ключи Claude, OpenAI и Gemini, входы в PRONOTE, Classroom и почту. Нужен ADMIN_TOKEN.")
+            TextButton(onAccounts) { Text("Открыть подключения") }
+        }
         if (model.ready) {
             TextButton(onDone, Modifier.fillMaxWidth()) { Text("К отделам") }
             TextButton({ wiping = true }, Modifier.fillMaxWidth()) {

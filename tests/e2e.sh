@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 for d in CODING STUDY DAILY; do export "GATEWAY_TOKEN_$d=$(openssl rand -hex 32)"; done
+export ADMIN_TOKEN=$(openssl rand -hex 32)
 export ANTHROPIC_ACCOUNTS=main=mock-a1,backup=mock-a2
 export OPENAI_ACCOUNTS=main=mock-o1 GEMINI_ACCOUNTS=main=mock-g1
 URL=http://127.0.0.1:18080
@@ -130,11 +131,40 @@ if [ "$(wc -l <<<"$MOUNTS")" = 1 ] && grep -q router-study <<<"$MOUNTS"; then
   echo "ok    volumes study смонтированы только в router-study"
 else echo "FAIL  volumes study видят: $MOUNTS"; FAILED=1; fi
 
+admin() {  # admin ТОКЕН ПУТЬ [опции curl]
+  curl -s -i --max-time 120 "$URL/v1/admin/$2" -H "Authorization: Bearer $1" "${@:3}"
+}
+mock '{"modes": {"anthropic": "401", "mock-a9-from-the-phone": "ok"}}'
+for d in CODING STUDY DAILY; do
+  token="GATEWAY_TOKEN_$d"
+  check "токен $d в /v1/admin: 403" 'HTTP/1.1 403' "$(admin "${!token}" connections)"
+  check "токен $d не меняет ключи: 403" 'HTTP/1.1 403' "$(admin "${!token}" providers/openai -d '{"api_key":"mock-o9-foreign"}')"
+done
+check "ADMIN_TOKEN не открывает отдел: 401" 'HTTP/1.1 401' "$(curl -s -i $URL/v1/coding/projects -H "Authorization: Bearer $ADMIN_TOKEN")"
+STARTED=$(docker inspect $(dc ps -q) --format '{{.State.StartedAt}}')
+check "новый ключ Claude сохранён" '"source":"app"' "$(admin "$ADMIN_TOKEN" providers/anthropic -d '{"api_key":"mock-a9-from-the-phone"}')"
+check "ключ проверен" '"status":"ok"' "$(admin "$ADMIN_TOKEN" providers/anthropic/test -X POST)"
+check "ключ работает без перезапуска" '"model":"claude"' "$(ask coding coding_primary "{$MSG}")"
+admin "$ADMIN_TOKEN" study/imap -d '{"host":"mock","user":"u@x.fr","password":"mock-o9-imap","senders":"@x.fr"}' >/dev/null
+check "почта без TLS-сервера: unavailable" '"status":"unavailable"' "$(admin "$ADMIN_TOKEN" study/imap/test -X POST)"
+OUT=$(admin "$ADMIN_TOKEN" connections)
+check "статусы подключений" '"imap":\{"configured":true' "$OUT"
+if grep -qE 'mock-[acog][0-9]' <<<"$OUT"; then echo "FAIL  секрет в ответе /v1/admin"; FAILED=1; else echo "ok    секретов в ответе нет"; fi
+if [ "$STARTED" = "$(docker inspect $(dc ps -q) --format '{{.State.StartedAt}}')" ]; then
+  echo "ok    контейнеры не перезапускались"; else echo "FAIL  контейнеры перезапущены"; FAILED=1; fi
+check "школьный пароль в study, права 600" '^600 1$' \
+  "$(dc exec -T router-study sh -c 'echo $(stat -c %a /state/connections.json) $(grep -c mock-o9-imap /state/connections.json)')"
+for d in coding daily; do
+  check "в $d его нет" '^0$' "$(dc exec -T router-$d sh -c 'cat /state/* | grep -c mock-o9-imap || true')"
+done
+check "ADMIN_TOKEN есть только у gateway" '^gateway $' \
+  "$(for s in gateway router-coding router-study router-daily; do dc exec -T $s env | grep -q '^ADMIN_TOKEN=' && printf '%s ' $s; done; echo)"
+
 dc exec -T router-daily sh -c "touch -d '2 days ago' /data/tmp/old.txt; touch /data/tmp/new.txt"
 check "cleaner удаляет старое" "removed file '/data/tmp/old.txt'" "$(dc exec -T cleaner python ttl_cleaner.py --once)"
 check "cleaner не трогает свежее" '^new.txt$' "$(dc exec -T router-daily ls /data/tmp)"
 
-if dc logs 2>&1 | grep -qE "mock-[acog][0-9]|$GATEWAY_TOKEN_CODING|$GATEWAY_TOKEN_STUDY|$GATEWAY_TOKEN_DAILY"; then
+if dc logs 2>&1 | grep -qE "mock-[acog][0-9]|$GATEWAY_TOKEN_CODING|$GATEWAY_TOKEN_STUDY|$GATEWAY_TOKEN_DAILY|$ADMIN_TOKEN"; then
   echo "FAIL  секреты в логах"; FAILED=1
 else echo "ok    секретов в логах нет"; fi
 docker stats --no-stream --format '      {{.Name}} {{.MemUsage}}' $(dc ps -q)

@@ -169,6 +169,20 @@ ACTIONS = {
 }
 
 
+async def read(connector: Connector, window: Window) -> tuple[str, str | None, Fetched | None]:
+    """Один опрос источника: (статус, подробность, записи). Исключений не бросает."""
+    try:
+        fetched = await asyncio.wait_for(asyncio.to_thread(connector.fetch, window), FETCH_TIMEOUT)
+    except SourceError as exc:
+        return exc.kind, exc.detail, None
+    except TimeoutError:
+        return "unavailable", "timed out", None
+    except Exception as exc:
+        # Чужая библиотека может упасть как угодно. Текст ошибки не пишем: в нём бывают данные.
+        return "invalid_response", type(exc).__name__, None
+    return "ok", None, fetched
+
+
 class Sync:
     def __init__(
         self,
@@ -180,8 +194,19 @@ class Sync:
         self.subjects = subjects
         self.graphs = graphs
         self.mastery = mastery
-        self.connectors = {c.name: c for c in connectors}
+        self.replace(connectors)
         self.lock = asyncio.Lock()
+
+    def replace(self, connectors: list[Connector]) -> None:
+        """Новые учётные данные. После запуска вызывать только под self.lock."""
+        self.connectors = {c.name: c for c in connectors}
+
+    def attempt(self, connector: Connector) -> tuple[str, str | None, float] | None:
+        """Итог последнего опроса с этими же данными входа: (статус, подробность, время)."""
+        data = self._load()["sources"].get(connector.name)
+        if not data or data["fingerprint"] != connector.fingerprint:
+            return None
+        return data["status"], data["detail"], data["attempted_at"]
 
     # --- хранение ---
 
@@ -241,19 +266,17 @@ class Sync:
             and now - old["attempted_at"] < AUTH_RETRY_SECONDS
         ):
             return  # с теми же данными вход снова не удастся
+        status, detail, fetched = await read(connector, window)
         new = {
             "records": old.get("records", []),
             "last_success_at": old.get("last_success_at"),
             "attempted_at": now,
             "fingerprint": connector.fingerprint,
-            "status": "ok",
-            "detail": None,
+            "status": status,
+            "detail": detail,
             "warnings": [],
         }
-        try:
-            fetched: Fetched = await asyncio.wait_for(
-                asyncio.to_thread(connector.fetch, window), FETCH_TIMEOUT
-            )
+        if fetched is not None:
             previous = [Record.load(r) for r in new["records"]]
             keyed = [r for r in fetched.records if r.key]
             unkeyed = [r for r in fetched.records if not r.key]
@@ -263,13 +286,6 @@ class Sync:
             new["records"] = [asdict(r) for r in unique.values()]
             new["last_success_at"] = now
             new["warnings"] = fetched.warnings
-        except SourceError as exc:
-            new["status"], new["detail"] = exc.kind, exc.detail
-        except TimeoutError:
-            new["status"], new["detail"] = "unavailable", "timed out"
-        except Exception as exc:
-            # Чужая библиотека может упасть как угодно. Текст ошибки не пишем: в нём бывают данные.
-            new["status"], new["detail"] = "invalid_response", type(exc).__name__
         log.info(
             "study source=%s status=%s records=%d",
             connector.name,

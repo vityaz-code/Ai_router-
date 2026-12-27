@@ -1,7 +1,9 @@
 package dev.aihub.mobile
 
 import androidx.work.testing.WorkManagerTestInitHelper
+import dev.aihub.core.Admin
 import dev.aihub.core.Department
+import dev.aihub.core.Owner
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -13,7 +15,7 @@ import mockwebserver3.RecordedRequest
 /** Приложение с программными ключами вместо Android Keystore и управляемыми часами. */
 class TestApp : HubApp() {
     val clock = AtomicLong(1_790_000_000_000L)
-    private val keys: Map<Department, SecretKey> = Department.entries.associateWith {
+    private val keys: Map<Owner, SecretKey> = (Department.entries + Admin).associateWith {
         KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     }
 
@@ -23,11 +25,11 @@ class TestApp : HubApp() {
         super.onCreate()
     }
 
-    override fun departmentKey(department: Department) = keys.getValue(department)
+    override fun vaultKey(owner: Owner) = keys.getValue(owner)
     override fun now() = clock.get()
 }
 
-fun tokenOf(department: Department) = "${department.id}-token-".padEnd(40, 'x')
+fun tokenOf(owner: Owner) = "${owner.id}-token-".padEnd(40, 'x')
 
 /**
  * Gateway с ответами в формате настоящего. Соответствие формата серверу проверяет
@@ -39,6 +41,27 @@ class FakeGateway : Dispatcher() {
     val replies = mutableMapOf<String, String>()
 
     init {
+        fun provider(status: String, vararg accounts: String): String {
+            val part = """{"configured":${accounts.isNotEmpty()},"status":"$status","accounts":[${accounts.joinToString()}]}"""
+            val all = Department.entries.joinToString { """"${it.id}":$part""" }
+            return """{"configured":${accounts.isNotEmpty()},"status":"$status","departments":{$all}}"""
+        }
+        fun account(name: String, source: String, status: String, hint: String = "…9f3a") =
+            """{"name":"$name","source":"$source","kind":"api_key","hint":"$hint","status":"$status","detail":null,
+            "checked_at":null,"updated_at":${if (source == "app") "\"2026-12-27T18:00:00+00:00\"" else "null"}}"""
+        val empty = """{"configured":false,"status":"not_configured"}"""
+        replies["GET /v1/admin/connections"] = """{"providers":{
+            "anthropic":${provider("auth_error", account("main", "env", "auth_error"))},
+            "openai":${provider("ok", account("main", "env", "ok", "…77c1"))},
+            "gemini":${provider("not_configured")}},"study":{"pronote":$empty,"classroom":$empty,"imap":$empty}}"""
+        replies["POST /v1/admin/providers/anthropic"] =
+            provider("auth_error", account("app", "app", "unchecked", "…hone"), account("main", "env", "auth_error"))
+        replies["POST /v1/admin/providers/anthropic/test"] =
+            provider("ok", account("app", "app", "ok", "…hone"), account("main", "env", "auth_error"))
+        replies["POST /v1/admin/study/imap"] = """{"configured":true,"status":"unchecked","detail":null,"source":"app",
+            "hint":"v…@example.com","checked_at":null,"updated_at":"2026-12-27T18:00:00+00:00"}"""
+        replies["POST /v1/admin/study/imap/test"] = """{"configured":true,"status":"auth_error","detail":"login rejected",
+            "source":"app","hint":"v…@example.com","checked_at":null,"updated_at":"2026-12-27T18:00:00+00:00"}"""
         replies["GET /healthz"] = """{"status":"ok","service":"gateway"}"""
         replies["GET /v1/coding/projects"] = """{"projects":["ai-hub"]}"""
         replies["GET /v1/coding/diaries"] = """{"diaries":["task-1"]}"""
@@ -98,6 +121,9 @@ data: [DONE]
         if (request.target == "/v1/quota") return if (department?.id == request.headers["X-Department"]) {
             reply("""{"department":"${department?.id}","share_tokens":500000,"used_tokens":60000}""")
         } else reply("""{"detail":"token does not belong to the requested department"}""", 403)
+        if (request.target.startsWith("/v1/admin/") && request.headers["Authorization"] != "Bearer ${tokenOf(Admin)}") {
+            return reply("""{"detail":"department tokens cannot manage connections"}""", 403)
+        }
         val body = replies["${request.method} ${request.target}"] ?: return reply("""{"detail":"not found"}""", 404)
         return reply(body)
     }

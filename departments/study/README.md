@@ -49,13 +49,13 @@ study answer -d '{"subject":"maths","concept":"calcul_litteral","step_id":"ИЗ_
 
 ## Подключение школы
 
-Значения вписываются в `.env` (`chmod 600`), затем `docker compose up -d`. Незаполненный источник получает статус `not_configured`. Заполненный частично - ошибка запуска. Доступ везде только на чтение.
+Проще всего из приложения: «Связь» → «Открыть подключения» → «Школа», перезапуск не нужен. Другой способ - вписать значения в `.env` (`chmod 600`), затем `docker compose up -d`. Где взять значения, в обоих случаях одинаково. Вход из приложения заменяет тот же источник из `.env`. Незаполненный источник получает статус `not_configured`. Заполненный частично - ошибка запуска. Доступ везде только на чтение.
 
 **PRONOTE.** Официального API для учеников нет, используется [pronotepy](https://github.com/bain3/pronotepy). Проверь, что школа это допускает. Варианты входа:
 
 - Прямой: `STUDY_PRONOTE_URL` (адрес страницы, заканчивается на `eleve.html` или `parent.html`), `STUDY_PRONOTE_USERNAME`, `STUDY_PRONOTE_PASSWORD`.
 - Через ENT региона: то же и `STUDY_PRONOTE_ENT` - имя функции из [списка pronotepy](https://pronotepy.readthedocs.io/en/stable/api/ent.html).
-- По QR-коду, без хранения пароля: выполни команду ниже и вставь JSON в `STUDY_PRONOTE_TOKEN` одной строкой в одинарных кавычках. Токен одноразовый, router сам сохраняет следующий в `study_state`. Если удалить этот volume, понадобится новый QR.
+- По QR-коду, без хранения пароля: выполни команду ниже и вставь JSON в `STUDY_PRONOTE_TOKEN` одной строкой в одинарных кавычках. В приложении этот JSON вставляется в поле «Токен из QR». Токен одноразовый, router сам сохраняет следующий в `study_state`. Если удалить этот volume, понадобится новый QR.
 
 ```bash
 docker compose run --rm --no-deps router-study python -m pronotepy.create_login

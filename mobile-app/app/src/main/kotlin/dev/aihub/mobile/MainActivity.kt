@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import dev.aihub.core.Department
+import dev.aihub.mobile.ui.AccountsScreen
 import dev.aihub.mobile.ui.CodingTab
 import dev.aihub.mobile.ui.ConnectionScreen
 import dev.aihub.mobile.ui.DailyTab
@@ -59,19 +60,20 @@ private val ICONS = mapOf(
 fun Hub(app: HubApp) {
     var tab by rememberSaveable { mutableStateOf(Department.CODING) }
     var settings by rememberSaveable { mutableStateOf(!app.connection.ready) }
+    var accounts by rememberSaveable { mutableStateOf(false) }
     BackHandler(settings && app.connection.ready) { settings = false }
     Scaffold(bottomBar = {
         NavigationBar {
             for (department in Department.entries) NavigationBarItem(
                 selected = !settings && tab == department,
-                onClick = { tab = department; settings = false },
+                onClick = { tab = department; settings = false; accounts = false },
                 enabled = app.connection.ready,
                 icon = { Icon(painterResource(ICONS.getValue(department)), null) },
                 label = { Text(department.title) },
             )
             NavigationBarItem(
                 selected = settings,
-                onClick = { settings = true },
+                onClick = { settings = true; accounts = false },
                 icon = { Icon(painterResource(R.drawable.ic_connection), null) },
                 label = { Text("Связь") },
             )
@@ -79,7 +81,9 @@ fun Hub(app: HubApp) {
     }) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
             when {
-                settings || !app.connection.ready -> ConnectionScreen(app.connection) { settings = false }
+                accounts -> AccountsScreen(app.accounts) { accounts = false }
+                settings || !app.connection.ready ->
+                    ConnectionScreen(app.connection, onAccounts = { settings = true; accounts = true }) { settings = false }
                 tab == Department.CODING -> CodingTab(app.coding)
                 tab == Department.STUDY -> StudyTab(app.study)
                 else -> DailyTab(app.daily)

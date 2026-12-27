@@ -9,12 +9,12 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Папка зашифрованных файлов одного отдела (AES-256-GCM).
+ * Папка зашифрованных файлов одного отдела или Admin (AES-256-GCM).
  *
  * У каждого отдела своя папка и свой ключ. Отдел, раздел и имя входят в подпись, поэтому
  * файл, скопированный в хранилище другого отдела или переименованный, не прочитается.
  */
-class Vault(private val dir: File, private val department: Department, private val key: () -> SecretKey) {
+class Vault(private val dir: File, private val owner: Owner, private val key: () -> SecretKey) {
 
     fun put(name: String, data: ByteArray) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -63,7 +63,7 @@ class Vault(private val dir: File, private val department: Department, private v
         return File(dir, name)
     }
 
-    private fun binding(name: String) = "v1/${department.id}/${dir.name}/$name".toByteArray()
+    private fun binding(name: String) = "v1/${owner.id}/${dir.name}/$name".toByteArray()
 
     private companion object {
         const val TRANSFORMATION = "AES/GCM/NoPadding"

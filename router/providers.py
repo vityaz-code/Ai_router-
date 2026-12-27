@@ -6,7 +6,8 @@
 
 import asyncio
 import hashlib
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -76,6 +77,9 @@ class CallOptions:
 class Client(Protocol):
     def stream(self, prompt: Prompt, options: CallOptions) -> AsyncGenerator[Event]: ...
 
+    async def check(self, model: str) -> None:
+        """Принимает ли провайдер ключ и открыта ли ему модель. Токены не тратятся."""
+
 
 def classify(status: int | None, code: str | None, retry_after: float | None) -> ProviderError:
     detail = f"HTTP {status}, {code}"
@@ -103,11 +107,28 @@ class AnthropicClient:
             timeout=anthropic.Timeout(READ_TIMEOUT, connect=CONNECT_TIMEOUT),
         )
 
+    @staticmethod
+    @contextmanager
+    def _errors() -> Iterator[None]:
+        try:
+            yield
+        except anthropic.APIStatusError as exc:
+            retry_after = _seconds(exc.response.headers.get("retry-after"))
+            # Ошибка внутри уже открытого потока приходит со статусом 200: это сбой провайдера.
+            status = exc.status_code if exc.status_code >= 400 else None
+            raise classify(status, type(exc).__name__, retry_after) from None
+        except anthropic.APIError as exc:
+            raise ProviderError("unavailable", type(exc).__name__) from None
+
+    async def check(self, model: str) -> None:
+        with self._errors():
+            await self.client.models.retrieve(model)
+
     async def stream(self, prompt: Prompt, options: CallOptions) -> AsyncGenerator[Event]:
         extra = {"output_config": {"effort": options.effort}} if options.effort else {}
         prompt_tokens = completion_tokens = 0
         stop_reason = None
-        try:
+        with self._errors():
             async with await self.client.messages.create(
                 model=options.model,
                 max_tokens=options.max_output_tokens,
@@ -125,13 +146,6 @@ class AnthropicClient:
                     elif event.type == "message_delta":
                         completion_tokens = event.usage.output_tokens
                         stop_reason = event.delta.stop_reason
-        except anthropic.APIStatusError as exc:
-            retry_after = _seconds(exc.response.headers.get("retry-after"))
-            # Ошибка внутри уже открытого потока приходит со статусом 200: это сбой провайдера.
-            status = exc.status_code if exc.status_code >= 400 else None
-            raise classify(status, type(exc).__name__, retry_after) from None
-        except anthropic.APIError as exc:
-            raise ProviderError("unavailable", type(exc).__name__) from None
         if stop_reason is None:
             raise ProviderError("unavailable", "stream ended early")
         reason = {"max_tokens": "length", "refusal": "content_filter"}.get(stop_reason, "stop")
@@ -146,10 +160,25 @@ class OpenAIClient:
             timeout=openai.Timeout(READ_TIMEOUT, connect=CONNECT_TIMEOUT),
         )
 
+    @staticmethod
+    @contextmanager
+    def _errors() -> Iterator[None]:
+        try:
+            yield
+        except openai.APIStatusError as exc:
+            retry_after = _seconds(exc.response.headers.get("retry-after"))
+            raise classify(exc.status_code, exc.code, retry_after) from None
+        except openai.APIError as exc:
+            raise ProviderError("unavailable", type(exc).__name__) from None
+
+    async def check(self, model: str) -> None:
+        with self._errors():
+            await self.client.models.retrieve(model)
+
     async def stream(self, prompt: Prompt, options: CallOptions) -> AsyncGenerator[Event]:
         extra = {"reasoning": {"effort": options.effort}} if options.effort else {}
         final = None
-        try:
+        with self._errors():
             async with await self.client.responses.create(
                 model=options.model,
                 instructions=prompt.system,
@@ -172,11 +201,6 @@ class OpenAIClient:
                         raise classify(status, code, None)
                     elif event.type == "error":
                         raise classify(None, event.code, None)
-        except openai.APIStatusError as exc:
-            retry_after = _seconds(exc.response.headers.get("retry-after"))
-            raise classify(exc.status_code, exc.code, retry_after) from None
-        except openai.APIError as exc:
-            raise ProviderError("unavailable", type(exc).__name__) from None
         if final is None:
             raise ProviderError("unavailable", "stream ended early")
         reason = "stop"
@@ -228,6 +252,25 @@ class GeminiClient:
         # При OAuth ключ не нужен, но SDK требует непустой; хук выше его не отправляет.
         self.client = genai.Client(api_key=credential.api_key or "oauth", http_options=options)
 
+    @staticmethod
+    @contextmanager
+    def _errors() -> Iterator[None]:
+        try:
+            yield
+        except genai_errors.APIError as exc:
+            code, retry_after = GeminiClient._error_info(exc)
+            raise classify(exc.code, code, retry_after) from None
+        except TransportError as exc:
+            raise ProviderError("unavailable", type(exc).__name__) from None
+        except GoogleAuthError as exc:
+            raise ProviderError("account", type(exc).__name__) from None
+        except (genai_errors.UnknownApiResponseError, OSError, httpx2.HTTPError) as exc:
+            raise ProviderError("unavailable", type(exc).__name__) from None
+
+    async def check(self, model: str) -> None:
+        with self._errors():
+            await self.client.aio.models.get(model=model)
+
     async def stream(self, prompt: Prompt, options: CallOptions) -> AsyncGenerator[Event]:
         search = [types.Tool(google_search=types.GoogleSearch())] if options.google_search else None
         config = types.GenerateContentConfig(
@@ -245,7 +288,7 @@ class GeminiClient:
         started = False
         finish = usage = None
         blocked = False
-        try:
+        with self._errors():
             async for chunk in await self.client.aio.models.generate_content_stream(
                 model=options.model, contents=contents, config=config
             ):
@@ -261,15 +304,6 @@ class GeminiClient:
                     for part in (candidate.content and candidate.content.parts) or []:
                         if part.text and not part.thought:
                             yield Text(part.text)
-        except genai_errors.APIError as exc:
-            code, retry_after = self._error_info(exc)
-            raise classify(exc.code, code, retry_after) from None
-        except TransportError as exc:
-            raise ProviderError("unavailable", type(exc).__name__) from None
-        except GoogleAuthError as exc:
-            raise ProviderError("account", type(exc).__name__) from None
-        except (genai_errors.UnknownApiResponseError, OSError, httpx2.HTTPError) as exc:
-            raise ProviderError("unavailable", type(exc).__name__) from None
         if finish is None and not blocked:
             raise ProviderError("unavailable", "stream ended early")
         reason = "content_filter"
@@ -303,6 +337,7 @@ class Account:
     id: str  # api/имя/отпечаток секрета: после замены ключа старый cooldown не действует
     label: str
     client: Client
+    credential: Credential
 
 
 def build_accounts(credentials: dict[str, list[Credential]]) -> dict[str, list[Account]]:
@@ -313,5 +348,6 @@ def build_accounts(credentials: dict[str, list[Credential]]) -> dict[str, list[A
             secret = item.api_key or repr(sorted(item.oauth.items()))
             fingerprint = hashlib.sha256(secret.encode()).hexdigest()[:12]
             label = f"{api}/{item.name}"
-            result[api].append(Account(f"{label}/{fingerprint}", label, CLIENTS[api](item)))
+            client = CLIENTS[api](item)
+            result[api].append(Account(f"{label}/{fingerprint}", label, client, item))
     return result

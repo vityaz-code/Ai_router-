@@ -9,7 +9,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
-import dev.aihub.core.Department
+import dev.aihub.core.Owner
 import dev.aihub.core.Storage
 import java.io.File
 import java.security.KeyStore
@@ -27,14 +27,15 @@ import kotlinx.coroutines.SupervisorJob
  */
 open class HubApp : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    val storage by lazy { Storage(File(filesDir, "hub"), ::departmentKey, ::now) }
+    val storage by lazy { Storage(File(filesDir, "hub"), ::vaultKey, ::now) }
     val connection by lazy { ConnectionModel(this) }
+    val accounts by lazy { AccountsModel(this) }
     val coding by lazy { CodingModel(this) }
     val study by lazy { StudyModel(this) }
     val daily by lazy { DailyModel(this) }
 
     /** Подменяются в тестах: в Robolectric нет Android Keystore. */
-    protected open fun departmentKey(department: Department): SecretKey = KeystoreKeys.get(department)
+    protected open fun vaultKey(owner: Owner): SecretKey = KeystoreKeys.get(owner)
     open fun now(): Long = System.currentTimeMillis()
 
     override fun onCreate() {
@@ -43,14 +44,14 @@ open class HubApp : Application() {
     }
 }
 
-/** Отдельный неизвлекаемый ключ AES-256 на каждый отдел. */
+/** Отдельный неизвлекаемый ключ AES-256 на каждый отдел и на ADMIN_TOKEN. */
 object KeystoreKeys {
     private const val PROVIDER = "AndroidKeyStore"
-    private val cache = ConcurrentHashMap<Department, SecretKey>()
+    private val cache = ConcurrentHashMap<Owner, SecretKey>()
 
-    fun get(department: Department): SecretKey = synchronized(this) {
-        cache.getOrPut(department) {
-            val alias = "aihub.${department.id}"
+    fun get(owner: Owner): SecretKey = synchronized(this) {
+        cache.getOrPut(owner) {
+            val alias = "aihub.${owner.id}"
             val store = KeyStore.getInstance(PROVIDER).apply { load(null) }
             store.getKey(alias, null) as SecretKey? ?: generate(alias)
         }

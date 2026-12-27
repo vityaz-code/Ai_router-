@@ -1,4 +1,4 @@
-# ai-hub, этап 5
+# ai-hub, этап 6
 
 Три изолированных отдела (coding, study, daily), роутинг в Claude, OpenAI и Gemini с ротацией аккаунтов, обязательный фактчекинг через Gemini, квоты и SSE. У coding есть изолированные проекты, дневники и запуск задач: [departments/coding/README.md](departments/coding/README.md). У study - предметы французской программы, синхронизация с PRONOTE, Classroom и почтой, адаптивное обучение: [departments/study/README.md](departments/study/README.md). Для телефона есть Android-клиент: [mobile-app/README.md](mobile-app/README.md).
 
@@ -8,7 +8,7 @@
                                   +- daily_net  - router-daily  - daily_egress  -> API провайдеров
 ```
 
-Router - один образ в трёх экземплярах, у каждого свои сети и volumes: `*_data` (у daily - `daily_tmp`, его чистит `cleaner`) и `*_state` (счётчики квоты и cooldown). Только у coding есть ещё `coding_workspaces` и `coding_diaries`.
+Router - один образ в трёх экземплярах, у каждого свои сети и volumes: `*_data` (у daily - `daily_tmp`, его чистит `cleaner`) и `*_state` (счётчики квоты, cooldown и ключи, введённые из приложения). Только у coding есть ещё `coding_workspaces` и `coding_diaries`.
 
 ## Запуск
 
@@ -16,14 +16,14 @@ Router - один образ в трёх экземплярах, у каждог
 
 ```bash
 cp .env.example .env && chmod 600 .env
-for d in CODING STUDY DAILY; do
-  sed -i "s/^GATEWAY_TOKEN_$d=.*/GATEWAY_TOKEN_$d=$(openssl rand -hex 32)/" .env
+for name in GATEWAY_TOKEN_CODING GATEWAY_TOKEN_STUDY GATEWAY_TOKEN_DAILY ADMIN_TOKEN; do
+  sed -i "s/^$name=.*/$name=$(openssl rand -hex 32)/" .env
 done
-# впиши аккаунты провайдеров в .env, затем
 docker compose up -d --build --wait
+# аккаунты провайдеров впиши в .env до запуска или добавь потом из приложения
 ```
 
-Обновление с этапа 1: сохрани свой `.env`, добавь в него аккаунты из `.env.example`, строки `PROVIDER_MODE` и `STUB_FAIL_PROVIDERS` удали. С этапа 2 или 3 достаточно `docker compose up -d --build --wait`; школьные источники study подключаются новыми строками из `.env.example`. Остановка: `docker compose down`; с флагом `-v` удалятся и данные отделов.
+Обновление с этапа 1: сохрани свой `.env`, добавь в него аккаунты из `.env.example`, строки `PROVIDER_MODE` и `STUB_FAIL_PROVIDERS` удали. С этапа 2 или 3 достаточно `docker compose up -d --build --wait`; школьные источники study подключаются новыми строками из `.env.example`. Чтобы управлять подключениями с телефона, добавь в `.env` строку `ADMIN_TOKEN=` со значением из `openssl rand -hex 32`. Остановка: `docker compose down`; с флагом `-v` удалятся и данные отделов.
 
 ## Доступ с телефона
 
@@ -59,6 +59,35 @@ ANTHROPIC_ACCOUNTS=main=KEY1,backup=KEY2
 | OpenAI | API-ключ |
 | Gemini | API-ключ или OAuth с refresh token (`GEMINI_OAUTH_ACCOUNTS`) |
 
+### Управление из приложения
+
+Ключи провайдеров и школьные входы можно менять без правки `.env` и без перезапуска: в приложении «Связь» → «Открыть подключения» или запросом. Всё это открывает только `ADMIN_TOKEN`. Токены отделов получают 403, а `ADMIN_TOKEN` не даёт доступа к отделам. Пустой `ADMIN_TOKEN` выключает управление.
+
+| Метод и путь | Назначение |
+|---|---|
+| `GET /v1/admin/connections` | статусы всех подключений |
+| `POST /v1/admin/providers/{anthropic,openai,gemini}` | `{"api_key"}`, для Gemini ещё `{"oauth": {"client_id","client_secret","refresh_token","quota_project_id"?}}` |
+| `POST /v1/admin/providers/{...}/test` | проверить ключи: запрос сведений о модели, токены не тратятся |
+| `POST /v1/admin/study/pronote` | `{"url","username","password","ent"?}` или `{"token"}`, плюс `account`, `child`, `pin` |
+| `POST /v1/admin/study/classroom` | `{"client_id","client_secret","refresh_token"}` |
+| `POST /v1/admin/study/imap` | `{"host","port"?,"user","password","senders","folder"?}` |
+| `POST /v1/admin/study/{...}/test` | настоящий вход и чтение, задания не меняются |
+
+```bash
+admin() { curl -sS "http://127.0.0.1:8080/v1/admin/$1" -H "Authorization: Bearer $ADMIN_TOKEN" "${@:2}"; }
+admin connections
+read -rs KEY && printf '{"api_key":"%s"}' "$KEY" | admin providers/openai -d @-
+admin providers/openai/test -X POST
+```
+
+- Ответ содержит `configured`, `status`, `updated_at` и маску (`…9f3a`, `v…@gmail.com`). Самих секретов в нём нет, в тексте ошибок и в логах тоже.
+- Статусы: `ok`, `unchecked` (ещё не проверяли), `auth_error`, `rate_limit`, `unavailable`, `invalid_response`, `not_configured`, `router_unavailable`.
+- Ключ из приложения получают все три отдела, и он идёт раньше аккаунтов из `.env`, в том числе раньше `CODING_*`, `STUDY_*` и `DAILY_*`. У провайдера один такой ключ, у Gemini ещё и один OAuth; новый заменяет прежний. Аккаунты из `.env` остаются запасными.
+- Школьный вход из приложения заменяет тот же источник из `.env` и хранится только в `study_state`.
+- Каждая запись заменяет данные целиком, поэтому пароль вводится заново даже при смене адреса.
+- Хранятся они в `/state/connections.json` с правами 600, в volume своего отдела, без шифрования, как и `.env`: ключ шифрования всё равно лежал бы рядом. Резервные копии volumes `*_state` береги так же, как `.env`.
+- Удалить введённое из приложения: `docker compose exec router-study rm /state/connections.json` и `docker compose restart router-study`. Ключи провайдеров лежат ещё в `router-coding` и `router-daily`.
+
 **Подписки.** OAuth-токены Claude Free/Pro/Max использовать в роутере нельзя: [правила Anthropic](https://code.claude.com/docs/en/legal-and-compliance) отводят их только для Claude Code и собственных приложений. Подписку можно использовать иначе: планы Max, Ultra и Team включают [ежемесячные кредиты на API](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers), они привязываются к организации в Console, ключ которой и нужен здесь. Вход ChatGPT для OpenAI тоже не поддерживается: публичный API принимает ключи.
 
 ## Роли
@@ -88,7 +117,7 @@ curl -sN http://127.0.0.1:8080/v1/chat/completions \
 |---|---|
 | 400 | нет `X-Role`, неподдерживаемый параметр или запрос отклонили все провайдеры |
 | 401 | нет токена или он неверный |
-| 403 | `X-Department` не совпадает с токеном, либо роль недоступна отделу |
+| 403 | `X-Department` не совпадает с токеном, роль недоступна отделу, либо `/v1/admin/*` с токеном отдела |
 | 413, 422 | тело больше 1 МБ или не соответствует контракту |
 | 429 | исчерпана квота отдела |
 | 502, 504 | router отдела недоступен |
@@ -131,7 +160,7 @@ python3 -m venv .venv && .venv/bin/pip install -q -r tests/requirements.txt
 (cd tests && ../.venv/bin/python -m pytest -q)
 
 # Весь стек в Docker с моками: изоляция сетей и volumes, 429, UNVERIFIED, квоты, SSE,
-# проекты и дневники coding, синхронизация и обучение study, cleaner. Нужен Docker 26+.
+# проекты и дневники coding, синхронизация и обучение study, управление подключениями, cleaner. Нужен Docker 26+.
 # Отдельный проект и порт 18080, рабочий стек и .env не затрагиваются.
 ./tests/e2e.sh
 

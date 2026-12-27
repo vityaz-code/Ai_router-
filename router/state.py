@@ -1,6 +1,6 @@
 """Состояние одного router: расход квоты и cooldown аккаунтов (SQLite), резервы (память).
 
-В базе только числа и отпечатки аккаунтов: ни текстов запросов, ни ключей.
+В базе только числа, статусы и отпечатки аккаунтов: ни текстов запросов, ни ключей.
 Резервы живут в памяти, поэтому перезапуск не оставляет зависших резервов.
 """
 
@@ -36,6 +36,10 @@ class State:
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS cooldowns (account TEXT, model TEXT, until REAL NOT NULL,"
             " reason TEXT NOT NULL, PRIMARY KEY (account, model))"
+        )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS checks (account TEXT PRIMARY KEY, status TEXT NOT NULL,"
+            " detail TEXT, checked_at REAL NOT NULL)"
         )
         self._active: dict[int, Reservation] = {}
         self._unclaimed: dict[str, tuple[float, Reservation]] = {}
@@ -109,3 +113,27 @@ class State:
         query = "SELECT until FROM cooldowns WHERE account = ? AND model = ?"
         row = self.db.execute(query, (account, model)).fetchone()
         return max(0.0, row[0] - time.time()) if row else 0.0
+
+    def cooldown_reason(self, account: str) -> str | None:
+        """Почему аккаунт сейчас отдыхает хотя бы для одной модели; отказ ключа важнее лимита."""
+        query = "SELECT MIN(reason) FROM cooldowns WHERE account = ? AND until > ?"
+        return self.db.execute(query, (account, time.time())).fetchone()[0]
+
+    def clear_rejection(self, account: str) -> None:
+        """Проверка прошла: ждать конца паузы после отказа ключа незачем."""
+        self.db.execute(
+            "DELETE FROM cooldowns WHERE account = ? AND reason = 'account'", (account,)
+        )
+
+    # --- последняя проверка подключения из приложения ---
+
+    def set_check(self, account: str, status: str, detail: str | None) -> None:
+        self.db.execute(
+            "INSERT OR REPLACE INTO checks VALUES (?, ?, ?, ?)",
+            (account, status, detail, time.time()),
+        )
+
+    def last_check(self, account: str) -> tuple[str, str | None, float] | None:
+        """(статус, подробность, время)."""
+        query = "SELECT status, detail, checked_at FROM checks WHERE account = ?"
+        return self.db.execute(query, (account,)).fetchone()

@@ -45,6 +45,47 @@ class ContractTest {
     }
 
     @Test
+    fun admin() = runBlocking {
+        assumeTrue(scenario == "admin")
+        for (token in tokens.values) {
+            assertEquals(403, status { AdminApi(endpoint, token).connections() })
+            assertEquals(403, status { AdminApi(endpoint, token).test(Provider.OPENAI) })
+        }
+        val admin = Token.parse(System.getenv("AIHUB_TOKEN_ADMIN"))
+        assertEquals(401, status { ConnectionApi(endpoint).quota(Department.CODING, admin) })
+        val api = AdminApi(endpoint, admin)
+        val before = api.connections()
+        assertEquals(Provider.entries.map { it.id }.toSet(), before.providers.keys)
+        assertEquals(School.entries.associate { it.id to "not_configured" }, before.study.mapValues { it.value.status })
+
+        for (provider in Provider.entries) {
+            api.save(provider, Form.API_KEY.body(mapOf("api_key" to "sk-SECRET-from-the-phone-${provider.id}")))
+            val row = api.test(provider).rows.first { it.account.source == "app" }
+            assertEquals("ok" to 3, row.account.status to row.departments.size)
+        }
+        val oauth = mapOf("client_id" to "i", "client_secret" to "SECRET", "refresh_token" to "SECRET-refresh")
+        val accounts = api.save(Provider.GEMINI, Form.GOOGLE_OAUTH.body(oauth)).rows.map { it.account.name }
+        assertEquals(listOf("app", "app-oauth"), accounts.take(2))
+
+        // Каждую форму, как её собирает приложение, принимает настоящий сервер
+        val login = """{"pronote_url":"https://127.0.0.1:1/","username":"vd","password":"SECRET","uuid":"u","client_identifier":"c"}"""
+        val filled = mapOf(
+            Form.PRONOTE_PASSWORD to mapOf("url" to "https://127.0.0.1:1/eleve.html", "username" to "vd", "password" to "SECRET", "child" to "Léa"),
+            Form.PRONOTE_TOKEN to mapOf("token" to login, "pin" to "1234"),
+            Form.CLASSROOM to oauth,
+            Form.IMAP to mapOf("host" to "127.0.0.1", "port" to "1", "user" to "u@x.fr", "password" to "SECRET", "senders" to "@x.fr"),
+        )
+        for (school in School.entries) for (form in Form.of(school)) {
+            val saved = api.save(school, form.body(filled.getValue(form)))
+            assertEquals(form.name, listOf(true, "unchecked", "app"), listOf(saved.configured, saved.status, saved.source))
+        }
+        assertEquals("unavailable", api.test(School.PRONOTE).status)
+        assertEquals("unavailable", api.test(School.IMAP).status)
+        assertEquals(422, status { api.save(School.IMAP, Form.IMAP.body(mapOf("host" to "h"))) })
+        assertFalse("SECRET" in api.connections().toString())
+    }
+
+    @Test
     fun coding() = runBlocking {
         assumeTrue(scenario == "coding")
         val api = CodingApi(endpoint, tokens.getValue(Department.CODING))

@@ -74,6 +74,7 @@ class Credential:
     name: str
     api_key: str | None = field(default=None, repr=False)
     oauth: dict[str, str] | None = field(default=None, repr=False)
+    source: Literal["env", "app"] = "env"  # .env или приложение, см. admin.py
 
 
 @dataclass(frozen=True)

@@ -14,9 +14,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import Field, StringConstraints, model_validator
 from settings import Settings, StrictModel
 from state import Reservation, State
-from study_adaptive import Choice, Graphs, Mastery, Tutor
-from study_connectors import Connector
-from study_subjects import Subjects
+from study_adaptive import Choice, Tutor
 from study_sync import Sync
 from workspaces import InvalidPath, NotFound
 
@@ -74,14 +72,9 @@ class AnswerRequest(StrictModel):
     )
 
 
-def study_router(
-    settings: Settings, dispatcher: Dispatcher, state: State, connectors: list[Connector]
-) -> APIRouter:
-    subjects = Subjects(settings.config_dir / "study_subjects.yaml", settings.data_dir)
-    graphs = Graphs(settings.department_dir / "skills", subjects)
-    mastery = Mastery(subjects)
+def study_router(settings: Settings, dispatcher: Dispatcher, state: State, sync: Sync) -> APIRouter:
+    subjects, graphs, mastery = sync.subjects, sync.graphs, sync.mastery
     tutor = Tutor(settings, dispatcher, state, subjects, graphs, mastery)
-    sync = Sync(subjects, graphs, mastery, connectors)
 
     def require_study(x_department: Annotated[str | None, Header()] = None) -> None:
         if x_department != "study":

@@ -17,13 +17,18 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from admin import Providers, School, admin_router
 from coding import coding_router
 from dispatch import Answer, ChainFailed, Dispatcher, FactCheck, StreamBroken, collect
-from providers import Prompt, Started, Text, build_accounts
+from providers import Prompt, Started, Text
+from secret_store import SecretStore
 from settings import FACT_CHECK, load_settings
 from state import Reservation, State, today
 from study import study_router
+from study_adaptive import Graphs, Mastery
 from study_connectors import load_connectors
+from study_subjects import Subjects
+from study_sync import Sync
 
 KEEPALIVE_SECONDS = 15
 UNSUPPORTED = ("tools", "tool_choice", "functions", "function_call", "response_format", "audio")
@@ -197,8 +202,10 @@ async def sse(call: Call, first: Started, events: AsyncGenerator[Any]) -> AsyncG
 
 def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
     settings = load_settings(env)
-    accounts = build_accounts(settings.credentials)
     state = State(settings.state_dir)
+    store = SecretStore(settings.state_dir)
+    providers = Providers(settings, state, store)
+    accounts = providers.accounts
     dispatcher = Dispatcher(settings, state, accounts)
     burst = settings.quotas.burst.enabled
     for api, items in accounts.items():
@@ -213,10 +220,16 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
     app.state.router_state = state
     if settings.department == "coding":
         app.include_router(coding_router(settings, dispatcher, state))
+    school = None
     if settings.department == "study":
-        connectors = load_connectors(env, settings.state_dir)
+        school = School(env, settings, state, store)
+        connectors = load_connectors(school.variables(), settings.state_dir)
         log.info("study sources: %s", [c.name for c in connectors] or "none")
-        app.include_router(study_router(settings, dispatcher, state, connectors))
+        subjects = Subjects(settings.config_dir / "study_subjects.yaml", settings.data_dir)
+        graphs = Graphs(settings.department_dir / "skills", subjects)
+        school.sync = Sync(subjects, graphs, Mastery(subjects), connectors)
+        app.include_router(study_router(settings, dispatcher, state, school.sync))
+    app.include_router(admin_router(providers, school))
 
     def parse_call(
         body: ChatRequest,

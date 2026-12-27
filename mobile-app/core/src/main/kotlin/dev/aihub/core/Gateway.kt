@@ -55,7 +55,7 @@ fun describe(error: Throwable): String = when (error) {
     else -> "Непредвиденная ошибка: ${error::class.simpleName}"
 }
 
-/** HTTP к одному gateway с токеном одного отдела. */
+/** HTTP к одному gateway с токеном одного отдела или с ADMIN_TOKEN (тогда department нет). */
 class Gateway(
     private val endpoint: Endpoint,
     private val department: Department? = null,
@@ -111,10 +111,9 @@ class Gateway(
     private fun request(vararg path: String): Request.Builder {
         val url = endpoint.url.newBuilder().apply { path.forEach(::addPathSegment) }.build()
         val builder = Request.Builder().url(url)
-        if (department != null && token != null) {
-            // С X-Department gateway отклонит токен чужого отдела, а не выполнит запрос за него.
-            builder.header("Authorization", "Bearer ${token.value}").header("X-Department", department.id)
-        }
+        if (token != null) builder.header("Authorization", "Bearer ${token.value}")
+        // С X-Department gateway отклонит токен чужого отдела, а не выполнит запрос за него.
+        if (department != null) builder.header("X-Department", department.id)
         return builder
     }
 

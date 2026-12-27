@@ -222,6 +222,32 @@ async def gemini(call: str, request: Request):
     return StreamingResponse(events(), media_type="text/event-stream")
 
 
+@app.get("/v1/models/{model}")
+async def model_info(model: str, request: Request):
+    """Проверка ключа. Путь у всех трёх API один, различаются заголовки."""
+    headers = request.headers
+    api = "openai"
+    if "anthropic-version" in headers:
+        api = "anthropic"
+    elif "x-goog-api-key" in headers or headers.get("authorization") == "Bearer mock-access-token":
+        api = "gemini"
+    mode = begin(api, request, {"model": model})
+    if error := failure(api, mode, calls[-1]["secret"]):
+        return error
+    if api == "anthropic":
+        info = {
+            "type": "model",
+            "id": model,
+            "display_name": model,
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+    elif api == "openai":
+        info = {"id": model, "object": "model", "created": 1, "owned_by": "mock"}
+    else:
+        info = {"name": f"models/{model}"}
+    return info
+
+
 @app.post("/token")
 async def google_token(request: Request):
     form = (await request.body()).decode()

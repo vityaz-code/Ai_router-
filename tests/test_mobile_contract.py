@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from conftest import ROOT
-from test_stack import TOKENS, make_stack  # noqa: F401
+from test_stack import ADMIN_TOKEN, TOKENS, make_stack  # noqa: F401
 
 pytestmark = pytest.mark.skipif(not os.environ.get("MOBILE_CONTRACT"), reason="needs a JDK")
 
@@ -19,6 +19,7 @@ ANSWERS = {
     "study": "<question>\nQ\n</question>\n<expected>\nE\n</expected>\n"
     "<scores>\nmethode: 0.5\n</scores>\n<feedback>\nBien\n</feedback>",
     "daily": None,
+    "admin": None,
 }
 
 
@@ -39,6 +40,7 @@ def test_client_speaks_the_real_contract(make_stack, mock, monkeypatch, scenario
     )
     env = os.environ | {"AIHUB_CONTRACT": stack.url, "AIHUB_SCENARIO": scenario}
     env |= {f"AIHUB_TOKEN_{d.upper()}": token for d, token in TOKENS.items()}
+    env["AIHUB_TOKEN_ADMIN"] = ADMIN_TOKEN
     command = ["./gradlew", ":core:test", "--tests", "*ContractTest", "--console=plain"]
     result = subprocess.run(
         command, cwd=ROOT / "mobile-app", env=env, capture_output=True, text=True, timeout=600

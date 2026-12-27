@@ -6,6 +6,9 @@
 При включённом burst gateway ещё и согласует квоту: router каждого отдела видит
 только свой расход, поэтому свободный остаток считается здесь. Между отделами
 передаются только числа.
+
+/v1/admin/* открывает отдельный ADMIN_TOKEN. Токены отделов там получают 403, а сам
+ADMIN_TOKEN не даёт доступа к отделам и в router не передаётся.
 """
 
 import asyncio
@@ -63,6 +66,18 @@ APIS = {
     ),
 }
 
+# Управление подключениями: /v1/admin/*, только с ADMIN_TOKEN.
+ADMIN_PATHS = re.compile(
+    r"connections|providers/(anthropic|openai|gemini)(/test)?|study/(pronote|classroom|imap)(/test)?"
+)
+ADMIN_TIMEOUTS = {"providers": 100, "study": 300}  # школьный вход ждёт и конца идущего опроса
+UNREACHABLE = {"configured": None, "status": "router_unavailable"}
+# От лучшего к худшему: провайдер исправен, если он исправен во всех отделах.
+ADMIN_STATUSES = (
+    "ok", "unchecked", "rate_limit", "unavailable", "invalid_response", "auth_error",
+    "not_configured", "router_unavailable",
+)  # fmt: skip
+
 log = logging.getLogger("uvicorn.error")
 
 
@@ -77,6 +92,18 @@ def load_tokens(env: Mapping[str, str]) -> dict[str, bytes]:
     if len(set(tokens.values())) != len(tokens):
         raise RuntimeError("department tokens must be different")
     return tokens
+
+
+def load_admin_token(env: Mapping[str, str], tokens: dict[str, bytes]) -> bytes | None:
+    """Без ADMIN_TOKEN управление подключениями выключено, всё остальное работает."""
+    token = env.get("ADMIN_TOKEN", "").encode()
+    if not token:
+        return None
+    if len(token) < MIN_TOKEN_LENGTH:
+        raise RuntimeError(f"ADMIN_TOKEN must be at least {MIN_TOKEN_LENGTH} characters")
+    if token in tokens.values():
+        raise RuntimeError("ADMIN_TOKEN must differ from department tokens")
+    return token
 
 
 class BurstQuota:
@@ -112,14 +139,29 @@ class ProxyStream(StreamingResponse):
                 await self.body_iterator.aclose()
 
 
-def authenticate(request: Request, tokens: dict[str, bytes]) -> str:
+def match_token(request: Request, tokens: dict[str, bytes]) -> str | None:
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     matched = None
     if scheme.lower() == "bearer":
         candidate = token.strip().encode()
-        for department, expected in tokens.items():
+        for name, expected in tokens.items():
             if hmac.compare_digest(candidate, expected):
-                matched = department
+                matched = name
+    return matched
+
+
+def authenticate_admin(request: Request, tokens: dict[str, bytes], admin: bytes | None) -> None:
+    if department := match_token(request, tokens):
+        log.warning("admin access denied: token=%s", department)
+        raise HTTPException(403, "department tokens cannot manage connections")
+    if admin is None:
+        raise HTTPException(403, "connection management is off: set ADMIN_TOKEN in .env")
+    if match_token(request, {"admin": admin}) is None:
+        raise HTTPException(401, "invalid admin token", {"WWW-Authenticate": "Bearer"})
+
+
+def authenticate(request: Request, tokens: dict[str, bytes]) -> str:
+    matched = match_token(request, tokens)
     if matched is None:
         raise HTTPException(401, "invalid department token", {"WWW-Authenticate": "Bearer"})
     requested = request.headers.get("x-department")
@@ -157,8 +199,18 @@ def response_headers(upstream: httpx.Response) -> dict[str, str]:
     return {k: v for k in FORWARDED_RESPONSE_HEADERS if (v := upstream.headers.get(k))}
 
 
+def merge_departments(parts: dict[str, dict]) -> dict:
+    """Один провайдер глазами трёх router."""
+    return {
+        "configured": any(p["configured"] for p in parts.values()),
+        "status": max((p["status"] for p in parts.values()), key=ADMIN_STATUSES.index),
+        "departments": parts,
+    }
+
+
 def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
     tokens = load_tokens(env)
+    admin_token = load_admin_token(env, tokens)
     routers = {d: f"http://router-{d}:8000" for d in DEPARTMENTS}
     routers.update(json.loads(env.get("ROUTER_URLS", "{}")))  # переопределяется только в тестах
     config = Path(env.get("CONFIG_DIR", "/config")) / "quotas.yaml"
@@ -304,5 +356,78 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
     async def study(path: str, request: Request):
         """Предметы, синхронизация со школой, карантин и обучение."""
         return await department_api("study", path, request)
+
+    # --- подключения ---
+
+    async def ask_all(method: str, path: str, body: bytes, timeout: int) -> dict:
+        """Ответы трёх router. Недоступный - None, а не ошибка: остальные видны и без него."""
+
+        async def ask(department: str) -> httpx.Response | None:
+            try:
+                return await send(
+                    method,
+                    department,
+                    f"/internal/admin/{path}",
+                    content=body,
+                    timeout=httpx.Timeout(timeout, connect=5),
+                )
+            except HTTPException:
+                return None
+
+        return dict(zip(DEPARTMENTS, await asyncio.gather(*map(ask, DEPARTMENTS))))
+
+    async def all_connections() -> dict:
+        answers = await ask_all("GET", "connections", b"", 10)
+        views = {d: r.json() if r and r.status_code == 200 else None for d, r in answers.items()}
+        providers = {
+            api: merge_departments(
+                {
+                    d: view["providers"][api] if view else UNREACHABLE | {"accounts": []}
+                    for d, view in views.items()
+                }
+            )
+            for api in ("anthropic", "openai", "gemini")
+        }
+        study = views["study"]
+        sources = ("pronote", "classroom", "imap")
+        return {
+            "providers": providers,
+            "study": study["study"] if study else dict.fromkeys(sources, UNREACHABLE),
+        }
+
+    async def for_every_department(path: str, body: bytes) -> dict | Response:
+        """Ключ провайдера нужен всем отделам, но каждый router хранит свою копию."""
+        answers = await ask_all("POST", path, body, ADMIN_TIMEOUTS["providers"])
+        for answer in answers.values():
+            if answer is not None and 400 <= answer.status_code < 500:  # проверка у всех одна
+                return Response(answer.content, answer.status_code, media_type="application/json")
+        failed = [d for d, r in answers.items() if r is None or r.status_code != 200]
+        if failed:
+            raise HTTPException(502, f"not done for: {', '.join(failed)}. Repeat the request")
+        return merge_departments({d: r.json() for d, r in answers.items()})
+
+    @app.api_route("/v1/admin/{path:path}", methods=["GET", "POST"])
+    async def admin(path: str, request: Request):
+        """Статус подключений, запись и проверка. Секреты принимаются, но не отдаются."""
+        authenticate_admin(request, tokens, admin_token)
+        if not ADMIN_PATHS.fullmatch(path):
+            raise HTTPException(404, "not found")
+        if (path == "connections") != (request.method == "GET"):
+            raise HTTPException(405, "method not allowed")
+        if path == "connections":
+            return await all_connections()
+        body = await read_body(request)
+        section = path.partition("/")[0]
+        if section == "providers":
+            return await for_every_department(path, body)
+        # Школьные данные уходят только в router-study.
+        upstream = await send(
+            "POST",
+            "study",
+            f"/internal/admin/{path}",
+            content=body,
+            timeout=httpx.Timeout(ADMIN_TIMEOUTS[section], connect=5),
+        )
+        return Response(upstream.content, upstream.status_code, media_type="application/json")
 
     return app

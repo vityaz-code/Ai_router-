@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -42,6 +43,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import dev.aihub.core.Block
@@ -91,6 +94,20 @@ fun Input(value: String, label: String, lines: Int = 1, onChange: (String) -> Un
     value, onChange, Modifier.fillMaxWidth(),
     label = { Text(label) }, singleLine = lines == 1, minLines = lines, maxLines = maxOf(lines, 8),
     shape = MaterialTheme.shapes.medium,
+)
+
+/** Токен, ключ или пароль: на экране только точки, клавиатура ничего не запоминает. */
+@Composable
+fun SecretInput(
+    value: String, label: String, placeholder: String? = null, support: String? = null, onChange: (String) -> Unit,
+) = OutlinedTextField(
+    value, onChange, Modifier.fillMaxWidth(),
+    label = { Text(label) },
+    placeholder = placeholder?.let { { Text(it) } },
+    supportingText = support?.let { { Text(it) } },
+    singleLine = true, shape = MaterialTheme.shapes.medium,
+    visualTransformation = PasswordVisualTransformation(),
+    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
 )
 
 @Composable

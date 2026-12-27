@@ -4,7 +4,7 @@ import java.io.File
 import java.io.IOException
 import javax.crypto.SecretKey
 
-/** Токен отдела. toString скрыт, чтобы значение не попало в лог или текст ошибки. */
+/** Токен отдела или ADMIN_TOKEN. toString скрыт, чтобы значение не попало в лог или текст ошибки. */
 class Token private constructor(val value: String) {
     override fun toString() = "Token(***)"
 
@@ -25,12 +25,13 @@ class Token private constructor(val value: String) {
  *
  *     <root>/endpoint                 адрес gateway
  *     <root>/<отдел>/secrets/token    токен отдела
+ *     <root>/admin/secrets/token      ADMIN_TOKEN
  *     <root>/<отдел>/data/            история (coding, study) или записи с TTL (daily)
  *
- * keys отдаёт отдельный ключ шифрования на каждый отдел.
+ * keys отдаёт отдельный ключ шифрования на каждый отдел и на Admin.
  */
-class Storage(private val root: File, keys: (Department) -> SecretKey, clock: () -> Long) {
-    private val secrets = Department.entries.associateWith { vault(it, "secrets", keys) }
+class Storage(private val root: File, keys: (Owner) -> SecretKey, clock: () -> Long) {
+    private val secrets = (Department.entries + Admin).associateWith { vault(it, "secrets", keys) }
 
     val coding = WorkStore(Department.CODING, vault(Department.CODING, "data", keys), clock)
     val study = WorkStore(Department.STUDY, vault(Department.STUDY, "data", keys), clock)
@@ -52,11 +53,11 @@ class Storage(private val root: File, keys: (Department) -> SecretKey, clock: ()
             }
         }
 
-    fun token(department: Department): Token? =
-        secrets.getValue(department).get("token")?.let { Token.parse(it.decodeToString()) }
+    fun token(owner: Owner): Token? =
+        secrets.getValue(owner).get("token")?.let { Token.parse(it.decodeToString()) }
 
-    fun setToken(department: Department, token: Token?) {
-        val vault = secrets.getValue(department)
+    fun setToken(owner: Owner, token: Token?) {
+        val vault = secrets.getValue(owner)
         if (token == null) vault.delete("token") else vault.put("token", token.value.toByteArray())
     }
 
@@ -69,6 +70,6 @@ class Storage(private val root: File, keys: (Department) -> SecretKey, clock: ()
         daily.clear()
     }
 
-    private fun vault(department: Department, area: String, keys: (Department) -> SecretKey) =
-        Vault(File(root, "${department.id}/$area"), department) { keys(department) }
+    private fun vault(owner: Owner, area: String, keys: (Owner) -> SecretKey) =
+        Vault(File(root, "${owner.id}/$area"), owner) { keys(owner) }
 }
