@@ -1,0 +1,98 @@
+name: ai-hub
+
+# Один образ router запущен тремя изолированными экземплярами: каждый видит
+# только свою сеть, свой volume и свою папку отдела. Со всеми сетями связан
+# только gateway, и у него нет ни одного volume.
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-router: &router
+  <<: *hardening
+  build: ./router
+  image: ai-hub/router:stage1
+  mem_limit: 192m
+
+services:
+  gateway:
+    <<: *hardening
+    build: ./gateway
+    image: ai-hub/gateway:stage1
+    mem_limit: 128m
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      GATEWAY_TOKEN_CODING: ${GATEWAY_TOKEN_CODING:?set it in .env}
+      GATEWAY_TOKEN_STUDY: ${GATEWAY_TOKEN_STUDY:?set it in .env}
+      GATEWAY_TOKEN_DAILY: ${GATEWAY_TOKEN_DAILY:?set it in .env}
+    networks: [edge, coding_net, study_net, daily_net]
+    depends_on:
+      router-coding: {condition: service_healthy}
+      router-study: {condition: service_healthy}
+      router-daily: {condition: service_healthy}
+
+  router-coding:
+    <<: *router
+    environment:
+      DEPARTMENT: coding
+      PROVIDER_MODE: ${PROVIDER_MODE:-stub}
+      STUB_FAIL_PROVIDERS: ${STUB_FAIL_PROVIDERS:-}
+    networks: [coding_net]
+    volumes:
+      - ./config:/config:ro
+      - ./departments/coding:/department:ro
+      - coding_data:/data
+
+  router-study:
+    <<: *router
+    environment:
+      DEPARTMENT: study
+      PROVIDER_MODE: ${PROVIDER_MODE:-stub}
+      STUB_FAIL_PROVIDERS: ${STUB_FAIL_PROVIDERS:-}
+    networks: [study_net]
+    volumes:
+      - ./config:/config:ro
+      - ./departments/study:/department:ro
+      - study_data:/data
+
+  router-daily:
+    <<: *router
+    environment:
+      DEPARTMENT: daily
+      PROVIDER_MODE: ${PROVIDER_MODE:-stub}
+      STUB_FAIL_PROVIDERS: ${STUB_FAIL_PROVIDERS:-}
+    networks: [daily_net]
+    volumes:
+      - ./config:/config:ro
+      - ./departments/daily:/department:ro
+      # Единственное место, куда daily может писать; чистится по TTL.
+      - daily_tmp:/data/tmp
+
+  cleaner:
+    <<: *hardening
+    build: ./cleaner
+    image: ai-hub/cleaner:stage1
+    mem_limit: 64m
+    network_mode: none
+    environment:
+      TARGET_DIR: /daily_tmp
+      TTL_SECONDS: ${TTL_SECONDS:-86400}
+      CLEAN_INTERVAL_SECONDS: ${CLEAN_INTERVAL_SECONDS:-300}
+    volumes:
+      - daily_tmp:/daily_tmp
+
+networks:
+  # Нужна только для публикации порта: у internal-сетей порты не публикуются.
+  edge:
+  # internal: без выхода в интернет. На этапе 1 он не нужен (stub).
+  coding_net: {internal: true}
+  study_net: {internal: true}
+  daily_net: {internal: true}
+
+volumes:
+  coding_data:
+  study_data:
+  daily_tmp:

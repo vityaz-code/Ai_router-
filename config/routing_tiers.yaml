@@ -1,0 +1,14 @@
+# Роль (заголовок X-Role) -> провайдер. fallback пробуется по порядку,
+# если предыдущий провайдер недоступен. departments: кому роль разрешена.
+version: 1
+
+roles:
+  fact_check:
+    primary: gemini
+    fallback: []
+    departments: [coding, study, daily]
+
+  coding_primary:
+    primary: claude
+    fallback: [openai-codex]
+    departments: [coding]
