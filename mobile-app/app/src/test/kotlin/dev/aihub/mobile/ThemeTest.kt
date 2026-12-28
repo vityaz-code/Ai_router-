@@ -14,8 +14,10 @@ import dev.aihub.mobile.ui.HubType
 import dev.aihub.mobile.ui.CARD_ALPHA
 import dev.aihub.mobile.ui.LinkText
 import dev.aihub.mobile.ui.Mono
+import dev.aihub.mobile.ui.OVERLAY_ALPHA
 import dev.aihub.mobile.ui.PillBottom
 import dev.aihub.mobile.ui.PillTop
+import dev.aihub.mobile.ui.PlateRest
 import dev.aihub.mobile.ui.SHEEN
 import dev.aihub.mobile.ui.Signals
 import dev.aihub.mobile.ui.WashSide
@@ -53,6 +55,7 @@ class ThemeTest {
                 }
             }
         }
+        for (under in listOf(PlateRest, surfaceContainer)) check("glass over button", onSurface, SHEEN.copy(alpha = 0.2f).compositeOver(surfaceContainer.copy(alpha = OVERLAY_ALPHA).compositeOver(under)))
         for (fill in listOf(primaryContainer, PillTop, PillBottom)) check("button and lens", onPrimaryContainer, fill)
         check("button on page", primaryContainer, background, 3f)
         check("switch", onPrimary, primary, 3f)

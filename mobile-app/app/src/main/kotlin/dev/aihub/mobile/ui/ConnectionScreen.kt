@@ -3,8 +3,11 @@ package dev.aihub.mobile.ui
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -67,20 +70,20 @@ fun ConnectionScreen(model: ConnectionModel, accounts: AccountsModel, onPlatform
 private fun PlatformRow(model: AccountsModel, target: Any, onPlatform: (String) -> Unit) {
     val context = LocalActivity.current ?: LocalContext.current
     val title = titleOf(target)
-    Column {
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title)
-                Muted(SignInWay.brief(target))
-                model.summary(target)?.let { Muted("Сейчас: $it") }
-            }
-            Primary("Подключить", wide = false, description = "Подключить: $title") {
+    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(title)
+            Muted(SignInWay.brief(target))
+            model.summary(target)?.let { Muted("Сейчас: $it") }
+        }
+        Column(Modifier.width(IntrinsicSize.Max), Arrangement.spacedBy(8.dp)) {
+            Primary("Подключить", description = "Подключить: $title") {
                 // Форма открывается сразу: после браузера человек вернётся к нужному полю.
                 SignInWay.start(target)?.let { page -> model.openSite(target, firstForm(target), page) { openPage(context, it) } }
                 onPlatform(idOf(target))
             }
+            LayeredButton("Настройки", Modifier.fillMaxWidth(), description = "Настройки: $title") { onPlatform(idOf(target)) }
         }
-        Action("Настройки", description = "Настройки: $title") { onPlatform(idOf(target)) }
     }
 }
 

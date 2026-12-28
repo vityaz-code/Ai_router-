@@ -42,6 +42,7 @@ import dev.aihub.mobile.ui.HapticLensTabs
 import dev.aihub.mobile.ui.HubTheme
 import dev.aihub.mobile.ui.LensItem
 import dev.aihub.mobile.ui.LocalDock
+import dev.aihub.mobile.ui.LocalTopInset
 import dev.aihub.mobile.ui.StudyTab
 import dev.aihub.mobile.ui.SurfaceLayer
 import dev.aihub.mobile.ui.ambient
@@ -112,9 +113,9 @@ fun Hub(app: HubApp) {
                 }
             }
         }) { padding ->
-            // Страница проходит под панелью: её видно сквозь стекло. Отступ снизу делает сама страница.
-            CompositionLocalProvider(LocalDock provides if (typing) 0.dp else padding.calculateBottomPadding()) {
-                Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).imePadding().backdropSource(backdrop)) {
+            // Страница проходит под панелью и под строкой состояния. Отступы сверху и снизу делает сама страница.
+            CompositionLocalProvider(LocalDock provides if (typing) 0.dp else padding.calculateBottomPadding(), LocalTopInset provides padding.calculateTopPadding()) {
+                Box(Modifier.fillMaxSize().imePadding().backdropSource(backdrop)) {
                     val target = platformOf(platform)
                     when {
                         target != null -> AccountsScreen(app.accounts, app.connection, target) { platform = null }

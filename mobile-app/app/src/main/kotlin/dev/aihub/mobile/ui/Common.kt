@@ -53,9 +53,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -70,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.aihub.core.Block
 import dev.aihub.core.HistoryEntry
@@ -87,22 +93,44 @@ import kotlinx.coroutines.withContext
 /** Высота нижней панели: страница уходит под неё, но прокручивается целиком. */
 val LocalDock = compositionLocalOf { 0.dp }
 
-/** Поле или кнопка в фокусе не остаются под панелью. */
+/** Высота строки состояния: страница прокручивается под неё и там растворяется, а не обрезается по линии. */
+val LocalTopInset = compositionLocalOf { 0.dp }
+
+/** Поле или кнопка в фокусе не остаются ни под панелью, ни под строкой состояния. */
 @OptIn(ExperimentalFoundationApi::class)
-private class AboveDock(private val dock: Float) : BringIntoViewSpec {
+private class InSight(private val top: Float, private val dock: Float) : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) =
-        super.calculateScrollDistance(offset, size, (containerSize - dock).coerceAtLeast(0f))
+        super.calculateScrollDistance(offset - top, size, (containerSize - top - dock).coerceAtLeast(0f))
+}
+
+private val FADE = 12.dp
+
+/** Под значками строки состояния страница прозрачна, ниже за несколько dp проявляется полностью. */
+@Composable
+private fun Modifier.fadeTop(inset: Dp): Modifier {
+    val page = MaterialTheme.colorScheme.background
+    val depth = LocalEffects.current.depth
+    fun mask(from: Color, to: Color, top: Float, end: Float) = Brush.verticalGradient(0f to from, (top * 0.7f / end) to from, 1f to to, startY = 0f, endY = end)
+    // Без объёма фон ровный: хватает полосы его цвета, отдельный слой в памяти не нужен.
+    return (if (depth) graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen } else this).drawWithContent {
+        drawContent()
+        val end = (inset + FADE).toPx()
+        val strip = Size(size.width, end)
+        if (depth) drawRect(mask(Color.Transparent, Color.Black, inset.toPx(), end), size = strip, blendMode = BlendMode.DstIn)
+        else drawRect(mask(page, page.copy(alpha = 0f), inset.toPx(), end), size = strip)
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Page(title: String, subtitle: String? = null, content: @Composable ColumnScope.() -> Unit) {
     val dock = LocalDock.current
-    val pixels = with(LocalDensity.current) { dock.toPx() }
-    CompositionLocalProvider(LocalBringIntoViewSpec provides remember(pixels) { AboveDock(pixels) }) {
+    val top = LocalTopInset.current
+    val sight = with(LocalDensity.current) { remember(this, top, dock) { InSight((top + FADE).toPx(), dock.toPx()) } }
+    CompositionLocalProvider(LocalBringIntoViewSpec provides sight) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 24.dp + dock),
+            Modifier.fillMaxSize().fadeTop(top).verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, top = top + 20.dp, bottom = 24.dp + dock),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -178,10 +206,16 @@ fun Primary(text: String, enabled: Boolean = true, wide: Boolean = true, descrip
     val haptics = rememberHaptics()
     val scheme = MaterialTheme.colorScheme
     val glass = enabled && LocalEffects.current.depth
+    val down by source.collectIsPressedAsState()
+    val solid by animateFloatAsState(if (down) 1f else 0f, LocalEffects.current.settle(), label = "solid")
     Button(
         { haptics.select(); onClick() },
         (if (wide) Modifier.fillMaxWidth() else Modifier).heightIn(min = 52.dp).press(source).semantics { description?.let { contentDescription = it } }
-            .drawBehind { if (glass) drawRoundRect(pill(0f, size.height), cornerRadius = CornerRadius(size.height / 2)) },
+            .drawBehind { // под пальцем градиент сходится в сплошной цвет, как у LayeredButton
+                val round = CornerRadius(size.height / 2)
+                if (glass) drawRoundRect(pill(0f, size.height), cornerRadius = round)
+                if (glass) drawRoundRect(scheme.primaryContainer, cornerRadius = round, alpha = solid.coerceIn(0f, 1f))
+            },
         enabled, CircleShape,
         colors = ButtonDefaults.buttonColors(if (glass) Color.Transparent else scheme.primaryContainer, scheme.onPrimaryContainer),
         border = if (enabled) BorderStroke(1.dp, rim(scheme.primary)) else null,

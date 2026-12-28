@@ -67,7 +67,7 @@ fun DailyTab(model: DailyModel) {
 
     var clearing by remember { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp + LocalDock.current),
+        Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = LocalTopInset.current + 20.dp, bottom = 12.dp + LocalDock.current),
         Arrangement.spacedBy(12.dp),
     ) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {

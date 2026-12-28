@@ -55,6 +55,16 @@ import dev.aihub.mobile.ui.HapticLensTabs
 import dev.aihub.mobile.ui.HubTheme
 import dev.aihub.mobile.ui.Input
 import dev.aihub.mobile.ui.LensItem
+import dev.aihub.mobile.ui.Page
+import dev.aihub.mobile.ui.LocalTopInset
+import dev.aihub.mobile.ui.LayeredButton
+import dev.aihub.mobile.ui.HubColors
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.background
 import dev.aihub.mobile.ui.Primary
 import dev.aihub.mobile.ui.SecretInput
 import dev.aihub.mobile.ui.SlideToConfirm
@@ -414,6 +424,94 @@ class TactileTest {
         effects = Effects()
         val (flatTop, flatBottom) = colors("pill-plain")
         assertEquals(flatTop, flatBottom, 0.001f)
+    }
+
+    // --- два слоя ---
+
+    private var opened = 0
+    private fun layered(effects: Effects) = show(effects) { LayeredButton("Настройки", description = "Настройки: Claude") { opened++ } }
+    private val settings get() = screen.onNodeWithContentDescription("Настройки: Claude")
+
+    /** Цвета слева от подписи сверху вниз, без кромок: стекло, затем край нижней пластины. */
+    private fun slice(name: String): List<Int> {
+        val file = File("build/screenshots/$name.png")
+        screen.onRoot().captureRoboImage(file)
+        val picture = BitmapFactory.decodeFile(file.path)
+        val at = settings.fetchSemanticsNode().boundsInRoot
+        return (at.top.toInt() + 14 until at.bottom.toInt() - 4).map { picture.getPixel(at.left.toInt() + 40, it) }
+    }
+
+    @Test
+    fun `glass merges into the button under the finger`() {
+        layered(Effects(motion = true, depth = true))
+        settings.assertHeightIsAtLeast(48.dp).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button))
+        assertTrue(slice("layers-rest").toSet().size > 5) // стекло, просвет и пластина различимы
+        settings.performTouchInput { down(center) }
+        screen.mainClock.advanceTimeBy(1_000)
+        assertEquals(HapticFeedbackConstants.CLOCK_TICK, haptic)
+        assertEquals(setOf(HubColors.primaryContainer.toArgb()), slice("layers-pressed").toSet()) // один сплошной слой
+        assertEquals(0, opened)
+        settings.performTouchInput { up() }
+        screen.waitForIdle()
+        assertEquals(1, opened)
+        assertTrue(slice("layers-back").toSet().size > 5)
+        settings.performSemanticsAction(SemanticsActions.OnClick) // TalkBack
+        screen.waitForIdle()
+        assertEquals(2, opened)
+        settings.performTouchInput { down(center); moveBy(Offset(0f, 2000f)); up() } // палец ушёл - не нажатие
+        screen.waitForIdle()
+        assertEquals(2, opened)
+    }
+
+    @Test
+    fun `without depth the button swaps its colour at once`() {
+        var effects by mutableStateOf(Effects())
+        screen.setContent {
+            view = LocalView.current
+            HubTheme(effects) { Surface(Modifier.fillMaxSize()) { Box(Modifier.padding(20.dp)) { LayeredButton("Настройки", description = "Настройки: Claude") { opened++ } } } }
+        }
+        for (mode in listOf(Effects(), Effects(motion = true))) { // «Удалить анимации» и мало памяти
+            effects = mode
+            screen.waitForIdle()
+            assertEquals(setOf(HubColors.surfaceContainerHigh.toArgb()), slice("layers-plain").toSet())
+            screen.mainClock.autoAdvance = false
+            settings.performTouchInput { down(center) }
+            screen.mainClock.advanceTimeBy(200) // задержка нажатия внутри прокрутки
+            assertEquals(setOf(HubColors.primaryContainer.toArgb()), slice("layers-plain-pressed").toSet())
+            settings.performTouchInput { up() }
+            screen.mainClock.autoAdvance = true
+            screen.waitForIdle()
+        }
+        assertEquals(2, opened)
+    }
+
+    // --- верх страницы ---
+
+    @Test
+    fun `page dissolves under the status bar instead of being cut`() {
+        var effects by mutableStateOf(Effects(motion = true, depth = true))
+        screen.setContent {
+            HubTheme(effects) {
+                Surface(Modifier.fillMaxSize()) {
+                    CompositionLocalProvider(LocalTopInset provides 40.dp) {
+                        Page("Связь") { repeat(20) { Box(Modifier.fillMaxWidth().height(100.dp).background(Color.White)) } }
+                    }
+                }
+            }
+        }
+        val density = screen.density.density
+        assertTrue(screen.onNodeWithText("Связь").fetchSemanticsNode().boundsInRoot.top >= 60 * density) // заголовок целиком ниже строки состояния
+        screen.onNode(hasScrollAction()).performTouchInput { swipeUp() }
+        for (mode in listOf(effects, Effects())) {
+            effects = mode
+            screen.waitForIdle()
+            val file = File("build/screenshots/top-fade.png")
+            screen.onRoot().captureRoboImage(file)
+            val picture = BitmapFactory.decodeFile(file.path)
+            val column = (0 until (52 * density).toInt()).map { picture.getPixel(picture.width / 2, it).luminance }
+            assertTrue(column.take((26 * density).toInt()).max() < 0.02f) // под значками пусто
+            assertTrue("$mode ${column.max()}", column.zipWithNext { a, b -> abs(a - b) }.max() < 0.12f) // нет резкой линии
+        }
     }
 
     @Test

@@ -5,13 +5,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 
 private val Base = Color(0xFF0E1621)
-private val Raised = Color(0xFF17212B)
+internal val Raised = Color(0xFF17212B)
 private val High = Color(0xFF1F2B37)
 private val Hairline = Color(0xFF2B3A4A)
 private val Text = Color(0xFFF5F7FA)
 private val Quiet = Color(0xFF8E9BAE)
-private val Steel = Color(0xFF5288C1)
-private val Slate = Color(0xFF4A6B8A)
+internal val Steel = Color(0xFF5288C1)
+internal val Slate = Color(0xFF4A6B8A)
 
 /**
  * Одна тема: глубокий синий без неона. Steel - ссылки, шкалы и кромки, Slate - заливка кнопок и линзы:
@@ -36,6 +36,10 @@ val LinkText = Color(0xFF719DCC)
 /** Кнопка и линза: сверху чуть светлее, снизу темнее. Середина - Slate. */
 internal val PillTop = Color(0xFF527497)
 internal val PillBottom = Color(0xFF3F5D7A)
+
+/** Двухслойная кнопка: пластина под стеклом и кромка стекла. */
+internal val PlateRest = Color(0xFF33516F)
+internal val GlassEdge = Color(0xFF4F6B88)
 
 /** Самые светлые точки фона. Дальше они растворяются в Base. */
 internal val WashTop = Color(0xFF1D3045)
