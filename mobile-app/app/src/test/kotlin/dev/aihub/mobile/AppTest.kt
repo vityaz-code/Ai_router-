@@ -113,6 +113,7 @@ class AppTest {
         until { screen.onAllNodesWithText(text).fetchSemanticsNodes().firstOrNull()?.config?.contains(SemanticsProperties.Disabled) == false }
         screen.onAllNodesWithText(text).onFirst().performSemanticsAction(SemanticsActions.OnClick)
     }
+    private fun press(description: String) = screen.onNodeWithContentDescription(description).performSemanticsAction(SemanticsActions.OnClick)
     private fun type(field: String, text: String) =
         screen.onNode(hasText(field) and hasSetTextAction()).performTextInput(text)
     private fun shot(name: String) = screen.onRoot().captureRoboImage("build/screenshots/$name.png")
@@ -121,9 +122,13 @@ class AppTest {
 
     @Test
     fun `first run connects and checks every token`() {
-        screen.onNodeWithText("Подключение").assertExists()
+        wait("Отделы откроются, когда")
+        screen.onAllNodesWithText("Подключить").assertCountEquals(6)
+        screen.onAllNodes(hasSetTextAction()).assertCountEquals(0) // токены свёрнуты
+        shot("connection-first")
+        click("Настроить сервер")
         screen.onNode(hasText("Daily") and !hasSetTextAction()).assertIsNotEnabled() // вкладка закрыта
-        type("http://100.64.0.1:8080", "8.8.8.8:8080")
+        type("Адрес gateway", "8.8.8.8:8080")
         type("Coding", tokenOf(Department.CODING))
         click("Сохранить и проверить")
         wait("Это публичный адрес")
@@ -137,6 +142,9 @@ class AppTest {
         wait("Токен принят, квота израсходована на 12%")
         wait("Доступ запрещён")
         shot("connection")
+        press("Свернуть токены gateway")
+        until { screen.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty() }
+        wait("Сохранены: Coding, Study, Daily.")
         screen.onNode(hasText("Daily") and !hasSetTextAction()).assertIsEnabled()
         // Токен не остаётся на экране и не отправляется при проверке адреса
         screen.onAllNodesWithText("coding-token", substring = true).assertCountEquals(0)
@@ -607,6 +615,7 @@ class AppTest {
     fun `wipe returns to the connection screen`() {
         app.storage.coding.remember("t", "x")
         click("Связь")
+        press("Развернуть токены gateway")
         click("Стереть всё с этого телефона")
         click("Стереть")
         until { !app.connection.ready && app.connection.busy == null }
@@ -658,6 +667,7 @@ class AppTest {
     @Test
     fun `unfinished tokens are forgotten with the screen`() {
         click("Связь")
+        press("Развернуть токены gateway")
         type("Coding", "secret-typed-token")
         assertEquals(1, app.connection.typed.size)
         click("К отделам")
@@ -699,19 +709,79 @@ class AppTest {
         }
     }
 
-    private fun openAccounts() {
+    /** Вход с ADMIN_TOKEN и форма одной платформы. */
+    private fun openAccounts(platform: String? = null) {
         click("Связь")
-        click("Открыть подключения")
+        press("Развернуть токены gateway")
         wait("Токены отделов здесь не подходят")
         type("ADMIN_TOKEN", tokenOf(Admin))
         click("Войти")
         wait("вход отклонён")
+        platform?.let(::openForm)
+    }
+
+    private fun openForm(platform: String) {
+        press("Настройки: $platform")
+        wait("← Назад")
+    }
+
+    @Test
+    fun `every platform has its own connect button`() {
+        installBrowser(tabs = true)
+        openAccounts()
+        press("Свернуть токены gateway")
+        for (fake in listOf("Подписка Claude его не заменяет", "Подписка ChatGPT его не заменяет")) {
+            screen.onNodeWithText(fake, substring = true).assertExists()
+        }
+        screen.onNodeWithText("Модели").performScrollTo()
+        shot("connection-platforms")
+        val pages = mapOf(
+            "Claude" to "https://platform.claude.com/keys/api-keys",
+            "ChatGPT / OpenAI" to "https://platform.openai.com/api-keys",
+            "Gemini" to "https://aistudio.google.com/apikey",
+            "Google Classroom" to "https://console.cloud.google.com/auth/clients",
+            "Gmail и другая почта" to "https://myaccount.google.com/apppasswords",
+        )
+        for ((platform, page) in pages) {
+            press("Подключить: $platform")
+            val intent = opened()
+            assertEquals(page, intent.dataString)
+            assertTrue(intent.hasExtra("android.support.customtabs.extra.SESSION"))
+            wait("Сюда она ничего не передаст") // под браузером уже форма этой платформы
+            click("← Назад")
+            wait("Подключи платформы")
+            assertNull(app.accounts.handoff)
+        }
+        // Адрес PRONOTE у каждой школы свой, выдумывать его нельзя
+        press("Подключить: PRONOTE")
+        wait("Вход выполняет сервер")
+        assertNull(shadowOf(app).nextStartedActivity)
+    }
+
+    @Test
+    fun `key is not lost while the server is still unknown`() {
+        installBrowser(tabs = true)
+        screen.runOnUiThread { app.connection.wipe() }
+        until { !app.connection.ready && app.connection.busy == null }
+        press("Подключить: Claude")
+        opened()
+        type("API-ключ", "sk-ant-from-the-phone")
+        screen.onNodeWithText("Сохранить").assertIsNotEnabled()
+        type("Адрес gateway", gateway.url)
+        type("ADMIN_TOKEN", tokenOf(Admin))
+        shot("signin-no-server")
+        click("Войти")
+        wait("вход отклонён")
+        assertEquals(gateway.url, app.storage.endpoint.toString().trimEnd('/'))
+        assertNull(requests().first { it.target == "/healthz" }.headers["Authorization"])
+        click("Сохранить")
+        wait("С телефона …hone")
     }
 
     @Test
     fun `admin token is checked before it is stored`() {
         click("Связь")
-        click("Открыть подключения")
+        press("Развернуть токены gateway")
         type("ADMIN_TOKEN", tokenOf(Department.CODING))
         click("Войти")
         wait("Это токен отдела")
@@ -720,7 +790,7 @@ class AppTest {
         click("Войти")
         wait("Доступ запрещён")
         assertNull(app.storage.token(Admin))
-        screen.onAllNodesWithText("Модели").assertCountEquals(0)
+        assertNull(app.accounts.connections)
 
         screen.runOnUiThread { app.accounts.typedToken = tokenOf(Admin) }
         click("Войти")
@@ -728,14 +798,16 @@ class AppTest {
         assertEquals(tokenOf(Admin), app.storage.token(Admin)?.value)
         assertEquals("", app.accounts.typedToken)
         click("Убрать с телефона")
-        wait("Отдельный токен из .env")
+        wait("Токены отделов здесь не подходят")
         assertNull(app.storage.token(Admin))
     }
 
     @Test
     fun `new provider key is sent once and disappears from the screen`() {
-        openAccounts()
-        screen.onAllNodesWithText("Проверить")[2].assertIsNotEnabled() // у Gemini ключа ещё нет
+        openAccounts("Gemini")
+        screen.onNodeWithText("Проверить").assertIsNotEnabled() // у Gemini ключа ещё нет
+        click("← Назад")
+        openForm("Claude")
         val key = "sk-ant-from-the-phone"
         val input = screen.onAllNodes(hasText("API-ключ") and hasSetTextAction()).onFirst()
         input.performTextInput(key)
@@ -755,9 +827,7 @@ class AppTest {
 
     @Test
     fun `school password stays in the form only until it is accepted`() {
-        openAccounts()
-        click("Школа")
-        wait("Почта (IMAP)")
+        openAccounts("Gmail и другая почта")
         val fields = Form.IMAP.fields.associateBy { it.name }
         fun fill(name: String, value: String) = screen.runOnUiThread { app.accounts.type(School.IMAP, fields.getValue(name), value) }
         fill("host", "imap.example.com")
@@ -765,7 +835,7 @@ class AppTest {
         fill("password", "SECRET")
         fill("senders", "@ac-paris.fr")
         val reply = gateway.replies.remove("POST /v1/admin/study/imap")!!
-        fun save() = screen.onAllNodesWithText("Сохранить")[2].performSemanticsAction(SemanticsActions.OnClick)
+        fun save() = click("Сохранить")
         save()
         wait("Ошибка 404")
         assertEquals("SECRET", app.accounts.value(School.IMAP, fields.getValue("password"))) // можно повторить
@@ -775,9 +845,8 @@ class AppTest {
         assertTrue(fields.values.all { app.accounts.value(School.IMAP, it) == "" })
         val body = requests().last { it.target == "/v1/admin/study/imap" }.body!!.utf8()
         assertEquals("""{"host":"imap.example.com","user":"v.dupont@example.com","password":"SECRET","senders":"@ac-paris.fr"}""", body)
-        screen.onAllNodesWithText("Проверить")[2].performSemanticsAction(SemanticsActions.OnClick)
+        click("Проверить")
         wait("login rejected")
-        screen.onNodeWithText("Почта (IMAP)").performScrollTo()
         shot("accounts-school")
     }
 
@@ -810,9 +879,8 @@ class AppTest {
     @Test
     fun `claude and openai open the key page and expect a paste`() {
         installBrowser(tabs = true)
-        openAccounts()
-        screen.onAllNodesWithText("Браузер и вставка ключа").assertCountEquals(3)
-        screen.onNodeWithText("Войти на OpenAI Platform").performScrollTo()
+        openAccounts("Claude")
+        screen.onNodeWithText("Браузер и вставка ключа").assertExists()
         shot("signin-providers")
         click("Войти в Claude Console")
         val intent = opened()
@@ -828,6 +896,8 @@ class AppTest {
         assertNull(app.accounts.handoff)
         click("Сохранить")
         wait("С телефона …hone")
+        click("← Назад")
+        openForm("ChatGPT / OpenAI")
         click("Войти на OpenAI Platform")
         assertEquals("https://platform.openai.com/api-keys", opened().dataString)
     }
@@ -836,7 +906,7 @@ class AppTest {
     fun `without custom tabs the page opens in the browser, without a browser input stays manual`() {
         openAccounts()
         shadowOf(app).checkActivities(true)
-        click("Войти в Claude Console")
+        press("Подключить: Claude")
         wait("На телефоне нет браузера")
         assertNull(app.accounts.handoff)
         screen.onAllNodes(hasText("API-ключ") and hasSetTextAction()).onFirst().assertIsEnabled()
@@ -851,8 +921,7 @@ class AppTest {
     private fun googleClient() {
         installBrowser(tabs = true)
         app.googleTokens = "${gateway.url}/token"
-        openAccounts()
-        click("Школа")
+        openAccounts("Google Classroom")
         wait("Вход с возвратом (OAuth, PKCE)")
         screen.runOnUiThread {
             app.accounts.type(School.CLASSROOM, Form.CLASSROOM.fields[0], "1-a.apps.googleusercontent.com")
@@ -944,8 +1013,7 @@ class AppTest {
     @Test
     fun `pronote opens the typed school address only over https`() {
         installBrowser(tabs = true)
-        openAccounts()
-        click("Школа")
+        openAccounts("PRONOTE")
         wait("Вход выполняет сервер")
         val url = Form.PRONOTE_PASSWORD.fields[0]
         screen.onNodeWithText("Открыть PRONOTE в браузере").assertIsNotEnabled()
@@ -960,14 +1028,15 @@ class AppTest {
 
     @Test
     fun `leaving the screen drops unfinished secrets`() {
-        openAccounts()
+        openAccounts("ChatGPT / OpenAI")
         val field = Form.API_KEY.fields[0]
         screen.runOnUiThread { app.accounts.type(Provider.OPENAI, field, "sk-unfinished") }
         click("Study")
         wait("Программа Франции")
         assertEquals("", app.accounts.value(Provider.OPENAI, field))
         click("Связь")
-        wait("Адрес gateway") // снова экран связи, а не подключения
+        wait("Подключи платформы") // снова список, а не форма
+        press("Развернуть токены gateway")
         click("Стереть всё с этого телефона")
         click("Стереть")
         until { !app.connection.ready && app.connection.busy == null }
@@ -977,14 +1046,14 @@ class AppTest {
 
     @Test
     fun `saved key is replaced only by a full slide`() {
-        openAccounts()
+        openAccounts("Claude")
         val field = Form.API_KEY.fields[0]
         fun posts() = requests().count { it.method == "POST" && it.target == "/v1/admin/providers/anthropic" }
         screen.runOnUiThread { app.accounts.type(Provider.ANTHROPIC, field, "sk-ant-first") }
         click("Сохранить") // первого ключа с телефона ещё нет, жест не нужен
         wait("С телефона …hone")
         assertEquals(1, posts())
-        screen.onNodeWithText("OpenAI").performScrollTo() // ниже бегунка, поэтому он сам окажется над панелью
+        screen.onNodeWithText("Проверить").performScrollTo() // ниже бегунка, поэтому он сам окажется над панелью
         val slide = screen.onNodeWithText("Сдвинь, чтобы заменить")
         slide.assertIsNotEnabled() // поле пустое
         screen.runOnUiThread { app.accounts.type(Provider.ANTHROPIC, field, "sk-ant-second") }

@@ -60,7 +60,9 @@ fun DailyTab(model: DailyModel) {
     }
     val messages = model.messages.filter { it.expiresAt > now }
     val list = rememberLazyListState()
-    val count = messages.size + if (model.partial != null) 1 else 0
+    // Читается здесь, а не внутри списка: ответ меняет фоновый поток, и список мог потерять строку посреди измерения.
+    val partial = model.partial
+    val count = messages.size + if (partial != null) 1 else 0
     LaunchedEffect(count) { if (count > 0) list.animateScrollToItem(count - 1) }
 
     var clearing by remember { mutableStateOf(false) }
@@ -80,7 +82,7 @@ fun DailyTab(model: DailyModel) {
         Timeline(messages, list, now)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), list, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             items(messages, key = { it.id }) { Bubble(it, now) }
-            model.partial?.let { text -> item(key = "partial") { MarkdownText(text.ifEmpty { "…" }) } }
+            partial?.let { text -> item(key = "partial") { MarkdownText(text.ifEmpty { "…" }) } }
         }
         model.error?.let { Status(model) }
         if (model.offerWithoutHistory) {

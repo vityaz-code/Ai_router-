@@ -66,7 +66,7 @@ study answer -d '{"subject":"maths","concept":"calcul_litteral","step_id":"ИЗ_
 
 ## Подключение школы
 
-Проще всего из приложения: «Связь» → «Открыть подключения» → «Школа», перезапуск не нужен. Другой способ - вписать значения в `.env` (`chmod 600`), затем `docker compose up -d`. Где взять значения, в обоих случаях одинаково. Вход из приложения заменяет тот же источник из `.env`. Незаполненный источник получает статус `not_configured`. Заполненный частично - ошибка запуска. Доступ везде только на чтение.
+Проще всего из приложения: «Связь» → «Школа», перезапуск не нужен. Другой способ - вписать значения в `.env` (`chmod 600`), затем `docker compose up -d`. Где взять значения, в обоих случаях одинаково. Вход из приложения заменяет тот же источник из `.env`. Незаполненный источник получает статус `not_configured`. Заполненный частично - ошибка запуска. Доступ везде только на чтение.
 
 **PRONOTE.** Официального API для учеников нет, используется [pronotepy](https://github.com/bain3/pronotepy). Проверь, что школа это допускает. Варианты входа:
 
@@ -80,7 +80,7 @@ docker compose run --rm --no-deps router-study python -m pronotepy.create_login
 
 Для родительского аккаунта задай `STUDY_PRONOTE_ACCOUNT=parent` и `STUDY_PRONOTE_CHILD`.
 
-**Google Classroom.** Проще войти из приложения: «Подключения» → «Школа» → «Войти через Google», client нужен типа Desktop app ([как](../../mobile-app/README.md#вход-на-сайте-платформы)). Вручную, для `.env`:
+**Google Classroom.** Проще войти из приложения: «Связь» → Google Classroom → «Войти через Google», client нужен типа Desktop app ([как](../../mobile-app/README.md#вход-на-сайте-платформы)). Вручную, для `.env`:
 
 1. В [Google Cloud Console](https://console.cloud.google.com/) создай проект, включи Classroom API и заведи OAuth client типа Web application с redirect URI `https://developers.google.com/oauthplayground`.
 2. В [OAuth Playground](https://developers.google.com/oauthplayground) в настройках включи «Use your own OAuth credentials», впиши три scope и войди аккаунтом ученика:

@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -157,18 +158,19 @@ private fun Modifier.press(source: InteractionSource): Modifier {
 }
 
 @Composable
-fun Primary(text: String, enabled: Boolean = true, wide: Boolean = true, onClick: () -> Unit) {
+fun Primary(text: String, enabled: Boolean = true, wide: Boolean = true, description: String? = null, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
-    Button(onClick, (if (wide) Modifier.fillMaxWidth() else Modifier).heightIn(min = 52.dp).press(source), enabled, MaterialTheme.shapes.medium, interactionSource = source) {
+    Button(onClick, (if (wide) Modifier.fillMaxWidth() else Modifier).heightIn(min = 52.dp).press(source).semantics { description?.let { contentDescription = it } }, enabled, MaterialTheme.shapes.medium, interactionSource = source) {
         Text(text, maxLines = 1)
     }
 }
 
+/** description - для TalkBack, если рядом несколько кнопок с одинаковой подписью. */
 @Composable
-fun Secondary(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun Secondary(text: String, enabled: Boolean = true, description: String? = null, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     OutlinedButton(
-        onClick, Modifier.heightIn(min = 52.dp).press(source), enabled, MaterialTheme.shapes.medium,
+        onClick, Modifier.heightIn(min = 52.dp).press(source).semantics { description?.let { contentDescription = it } }, enabled, MaterialTheme.shapes.medium,
         border = BorderStroke(1.dp, if (enabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant),
         interactionSource = source,
     ) {
@@ -178,8 +180,10 @@ fun Secondary(text: String, enabled: Boolean = true, onClick: () -> Unit) {
 
 /** Второстепенное действие: текст цветом акцента, выровненный по краю страницы. */
 @Composable
-fun Action(text: String, enabled: Boolean = true, color: Color = MaterialTheme.colorScheme.primary, onClick: () -> Unit) = TextButton(
-    onClick, enabled = enabled, shape = MaterialTheme.shapes.small,
+fun Action(
+    text: String, enabled: Boolean = true, color: Color = MaterialTheme.colorScheme.primary, description: String? = null, onClick: () -> Unit,
+) = TextButton(
+    onClick, Modifier.semantics { description?.let { contentDescription = it } }, enabled = enabled, shape = MaterialTheme.shapes.small,
     colors = ButtonDefaults.textButtonColors(contentColor = color), contentPadding = PaddingValues(vertical = 8.dp),
 ) { Text(text) }
 

@@ -191,6 +191,12 @@ class SignInTest {
             val way = SignInWay.of(provider, Form.API_KEY)
             assertEquals(SignInKind.PASTE, way.kind)
             assertTrue("Подписк" in way.note)
+            assertTrue("не заменяет" in SignInWay.brief(provider)) // видно до перехода в браузер
+        }
+        for (target in Provider.entries + School.entries) {
+            val page = SignInWay.start(target)
+            assertEquals(target == School.PRONOTE, page == null)
+            page?.toHttpUrl()?.let { assertTrue(it.isHttps && it.query == null) }
         }
         assertEquals("https://0.index-education.net/pronote/eleve.html", SignInWay.schoolPage(" https://0.index-education.net/pronote/eleve.html "))
         for (bad in listOf("", "http://x.fr/eleve.html", "https://user:pass@x.fr/", "javascript:alert(1)")) assertNull(SignInWay.schoolPage(bad))

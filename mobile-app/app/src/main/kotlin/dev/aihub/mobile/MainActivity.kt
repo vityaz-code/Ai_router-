@@ -44,6 +44,7 @@ import dev.aihub.mobile.ui.LocalDock
 import dev.aihub.mobile.ui.StudyTab
 import dev.aihub.mobile.ui.SurfaceLayer
 import dev.aihub.mobile.ui.backdropSource
+import dev.aihub.mobile.ui.platformOf
 import dev.aihub.mobile.ui.rememberBackdrop
 
 class MainActivity : ComponentActivity() {
@@ -87,8 +88,8 @@ private fun Secure(enabled: Boolean) {
 fun Hub(app: HubApp) {
     var tab by rememberSaveable { mutableStateOf(Department.CODING) }
     var settings by rememberSaveable { mutableStateOf(!app.connection.ready) }
-    var accounts by rememberSaveable { mutableStateOf(false) }
-    val linked = settings || accounts || !app.connection.ready
+    var platform by rememberSaveable { mutableStateOf<String?>(null) } // открытая форма подключения
+    val linked = settings || platform != null || !app.connection.ready
     BackHandler(settings && app.connection.ready) { settings = false }
     if (Build.VERSION.SDK_INT < 33) Secure(linked || tab == Department.DAILY)
     HubTheme(if (linked) Accent.CONNECTIONS else Accent.of(tab)) {
@@ -102,7 +103,7 @@ fun Hub(app: HubApp) {
                 val items = Department.entries.map { LensItem(it.id, it.title, ICONS.getValue(it), app.connection.ready) } +
                     LensItem(LINK, "Связь", R.drawable.ic_connection)
                 HapticLensTabs(items, if (linked) LINK else tab.id, fill = true, track = Color.Transparent) { id ->
-                    accounts = false
+                    platform = null
                     settings = id == LINK
                     Department.entries.find { it.id == id }?.let { tab = it }
                 }
@@ -111,9 +112,10 @@ fun Hub(app: HubApp) {
             // Страница проходит под панелью: её видно сквозь стекло. Отступ снизу делает сама страница.
             CompositionLocalProvider(LocalDock provides if (typing) 0.dp else padding.calculateBottomPadding()) {
                 Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).imePadding().backdropSource(backdrop)) {
+                    val target = platformOf(platform)
                     when {
-                        accounts -> AccountsScreen(app.accounts) { accounts = false }
-                        linked -> ConnectionScreen(app.connection, onAccounts = { settings = true; accounts = true }) { settings = false }
+                        target != null -> AccountsScreen(app.accounts, app.connection, target) { platform = null }
+                        linked -> ConnectionScreen(app.connection, app.accounts, onPlatform = { settings = true; platform = it }) { settings = false }
                         tab == Department.CODING -> CodingTab(app.coding)
                         tab == Department.STUDY -> StudyTab(app.study, app.languages)
                         else -> DailyTab(app.daily)

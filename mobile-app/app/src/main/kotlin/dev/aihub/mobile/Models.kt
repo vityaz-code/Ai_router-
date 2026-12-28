@@ -159,6 +159,16 @@ class ConnectionModel(app: HubApp) : Model(app) {
     /** Экран закрыт: недописанные токены не остаются в памяти. */
     fun forgetInput() = typed.clear()
 
+    /** Адрес без токенов отделов: хватает для подключений платформ. Сохраняется, только если там gateway. */
+    suspend fun saveEndpoint(): Endpoint {
+        val parsed = Endpoint.parse(endpoint)
+        check(ConnectionApi(parsed).healthz()) { "По этому адресу отвечает не ai-hub gateway" }
+        app.storage.endpoint = parsed
+        endpoint = parsed.toString()
+        hasEndpoint = true
+        return parsed
+    }
+
     fun saveAndCheck() {
         val entered = typed.toMap() // уйти с экрана можно и до начала проверки
         run("Проверяю подключение") { saveAndCheck(entered) }
@@ -290,14 +300,21 @@ class AccountsModel(app: HubApp) : Model(app) {
         require(Department.entries.none { ifKeyWorks { app.storage.token(it) }?.value == token.value }) {
             "Это токен отдела. ADMIN_TOKEN - отдельный, из .env на сервере"
         }
+        // Токен уходит, только если по адресу действительно отвечает gateway.
+        if (app.storage.endpoint == null) app.connection.saveEndpoint()
         connections = api(token).connections()
         app.storage.setToken(Admin, token)
         typedToken = ""
         hasToken = true
     }
 
-    fun load() {
+    /** Открыта форма платформы. */
+    fun enter() {
         shown = true
+        if (connections == null && error == null) load()
+    }
+
+    fun load() {
         if (hasToken) act(null, "Загружаю статусы") { connections = api().connections() }
     }
 
@@ -411,7 +428,6 @@ class AccountsModel(app: HubApp) : Model(app) {
         app.storage.setToken(Admin, null)
         cancelSignIn()
         forget()
-        shown = true // экран остаётся открытым
     }
 
     fun forget() {

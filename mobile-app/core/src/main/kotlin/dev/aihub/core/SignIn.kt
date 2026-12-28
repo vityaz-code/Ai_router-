@@ -44,6 +44,24 @@ data class SignInWay(val kind: SignInKind, val action: String?, val note: String
         /** Здесь создают OAuth client. */
         const val GOOGLE_CLIENTS = "https://console.cloud.google.com/auth/clients"
 
+        /** Что откроет кнопка «Подключить». null - адрес знает только человек: у каждой школы свой PRONOTE. */
+        fun start(target: Any): String? = when (target) {
+            School.PRONOTE -> null
+            School.CLASSROOM -> GOOGLE_CLIENTS // без своего OAuth client войти нельзя
+            School.IMAP -> of(target, Form.IMAP).page
+            else -> of(target, Form.API_KEY).page
+        }
+
+        /** Что понадобится, одной строкой. Вход в чат API не заменяет, и это видно до нажатия. */
+        fun brief(target: Any): String = when (target) {
+            Provider.ANTHROPIC -> "Нужен API-ключ. Подписка Claude его не заменяет."
+            Provider.OPENAI -> "Нужен API-ключ. Подписка ChatGPT его не заменяет."
+            Provider.GEMINI -> "Нужен API-ключ из Google AI Studio."
+            School.PRONOTE -> "Нужны адрес школы, логин и пароль."
+            School.CLASSROOM -> "Вход через Google, нужен свой OAuth client."
+            else -> "Для Gmail нужен пароль приложения."
+        }
+
         fun of(target: Any, form: Form): SignInWay = when (form) {
             Form.API_KEY -> when (target) {
                 Provider.ANTHROPIC -> SignInWay(

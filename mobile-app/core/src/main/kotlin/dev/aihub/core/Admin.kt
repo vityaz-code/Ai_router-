@@ -10,14 +10,14 @@ import kotlinx.serialization.json.JsonPrimitive
 
 enum class Provider(val id: String, val title: String) {
     ANTHROPIC("anthropic", "Claude"),
-    OPENAI("openai", "OpenAI"),
+    OPENAI("openai", "ChatGPT / OpenAI"),
     GEMINI("gemini", "Gemini"),
 }
 
 enum class School(val id: String, val title: String) {
     PRONOTE("pronote", "PRONOTE"),
     CLASSROOM("classroom", "Google Classroom"),
-    IMAP("imap", "Почта (IMAP)"),
+    IMAP("imap", "Gmail и другая почта"),
 }
 
 @Serializable
