@@ -75,11 +75,12 @@ private val FATIGUE = mapOf("ok" to "Сил хватает", "tired" to "Зам�
 @Composable
 fun UnderTheHood(telemetry: Telemetry?, scope: String?, name: (String) -> String) {
     if (telemetry == null) return
+    val haptics = rememberHaptics()
     var open by remember { mutableStateOf(false) }
     Section("Под капотом") {
         Text("Дней подряд: ${telemetry.streakDays}, лучшая серия: ${telemetry.bestStreak}")
         Text(FATIGUE[telemetry.fatigue.level] ?: telemetry.fatigue.level)
-        Action(if (open) "Скрыть числа" else "Показать числа") { open = !open }
+        Action(if (open) "Скрыть числа" else "Показать числа") { haptics.select(); open = !open }
         if (!open) return@Section
         val fatigue = telemetry.fatigue
         Column {
@@ -176,7 +177,7 @@ private fun TreeRow(node: TreeNode, names: Map<String, String>, enabled: Boolean
 @Composable
 private fun NodeMark(state: String) {
     val scheme = MaterialTheme.colorScheme
-    val warn = LocalSignals.current.warn
+    val warn = Signals.warn
     Canvas(Modifier.size(20.dp)) {
         val line = 2.dp.toPx()
         val radius = size.minDimension / 2 - line

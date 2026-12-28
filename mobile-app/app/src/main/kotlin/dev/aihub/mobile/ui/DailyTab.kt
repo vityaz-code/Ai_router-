@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,7 +19,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -115,7 +115,7 @@ private fun Bubble(stored: Stored<DailyMessage>, now: Long) {
     val left = "ещё ${left(stored, now)}"
     if (message.author == Author.USER) {
         Column(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End) {
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer) {
+            Box(Modifier.glass(MaterialTheme.shapes.large, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary)) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                     Text(message.text, style = MaterialTheme.typography.bodyLarge)
                     message.attachment?.let { Text("Файл: $it", style = MaterialTheme.typography.bodyMedium) }
@@ -149,7 +149,7 @@ private fun Composer(model: DailyModel) {
     )
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         val file = model.attachment
-        FilterChip(file != null, { if (file == null) picker.launch(arrayOf("*/*")) else model.detach() }, {
+        FilterChip(file != null, { haptics.select(); if (file == null) picker.launch(arrayOf("*/*")) else model.detach() }, {
             ChipText(if (file == null) "Файл" else "${file.name.take(12)} ×")
         })
         FilterChip(model.factCheck, { haptics.select(); model.factCheck = !model.factCheck }, { ChipText("Фактчек") })

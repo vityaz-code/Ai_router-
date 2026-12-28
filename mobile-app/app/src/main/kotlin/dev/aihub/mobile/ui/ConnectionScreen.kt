@@ -32,6 +32,7 @@ import dev.aihub.mobile.openPage
 @Composable
 fun ConnectionScreen(model: ConnectionModel, accounts: AccountsModel, onPlatform: (String) -> Unit, onDone: () -> Unit) {
     var advanced by rememberSaveable { mutableStateOf(false) }
+    val haptics = rememberHaptics()
     DisposableEffect(Unit) {
         accounts.load()
         onDispose {
@@ -56,7 +57,7 @@ fun ConnectionScreen(model: ConnectionModel, accounts: AccountsModel, onPlatform
             Action(
                 if (advanced) "Свернуть" else "Развернуть",
                 description = if (advanced) "Свернуть токены gateway" else "Развернуть токены gateway",
-            ) { advanced = !advanced }
+            ) { haptics.select(); advanced = !advanced }
         }
         if (advanced) Advanced(model, accounts)
     }

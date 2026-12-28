@@ -282,6 +282,7 @@ private fun EventRow(event: SyncEvent) {
 private fun Quarantined(model: StudyModel, entry: QuarantineEntry) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     var value by remember(entry.id) { mutableStateOf<String?>(null) }
     var remember by remember(entry.id) { mutableStateOf(false) }
+    var discarding by remember(entry.id) { mutableStateOf(false) }
     Text(entry.record.title.ifEmpty { entry.record.label })
     Muted("${REASONS[entry.reason] ?: entry.reason}. ${SOURCES[entry.record.source] ?: entry.record.source}: ${entry.record.label}")
     val action = entry.actions.firstOrNull { it in setOf("assign", "merge", "concept", "due") }
@@ -305,6 +306,8 @@ private fun Quarantined(model: StudyModel, entry: QuarantineEntry) = Column(vert
             Action(if (action == "merge") "Объединить" else "Назначить", enabled = free && !value.isNullOrBlank()) { model.resolve(entry, action, value?.trim(), remember) }
         }
         if ("separate" in entry.actions) Action("Отдельное", enabled = free) { model.resolve(entry, "separate", null, false) }
-        Action("Убрать", enabled = free) { model.resolve(entry, "discard", null, false) }
+        Action(if (discarding) "Отмена" else "Убрать", enabled = free) { discarding = !discarding }
     }
+    // Сервер запоминает решение, и запись больше не вернётся.
+    if (discarding) SlideToConfirm("Сдвинь, чтобы убрать", enabled = model.busy == null) { model.resolve(entry, "discard", null, false) }
 }

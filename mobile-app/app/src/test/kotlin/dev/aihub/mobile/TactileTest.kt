@@ -1,6 +1,7 @@
 package dev.aihub.mobile
 
 import android.app.ActivityManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
@@ -48,7 +49,6 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.luminance
 import com.github.takahirom.roborazzi.captureRoboImage
-import dev.aihub.mobile.ui.Accent
 import dev.aihub.mobile.ui.Choice
 import dev.aihub.mobile.ui.Effects
 import dev.aihub.mobile.ui.HapticLensTabs
@@ -85,10 +85,10 @@ class TactileTest {
     private lateinit var view: View
     private val haptic get() = shadowOf(view).lastHapticFeedbackPerformed()
 
-    private fun show(effects: Effects = lively, dark: Boolean = false, content: @androidx.compose.runtime.Composable () -> Unit) =
+    private fun show(effects: Effects = lively, content: @androidx.compose.runtime.Composable () -> Unit) =
         screen.setContent {
             view = LocalView.current
-            HubTheme(Accent.STUDY, effects, dark) { Surface(Modifier.fillMaxSize()) { Column(Modifier.padding(20.dp), Arrangement.spacedBy(20.dp)) { content() } } }
+            HubTheme(effects) { Surface(Modifier.fillMaxSize()) { Column(Modifier.padding(20.dp), Arrangement.spacedBy(20.dp)) { content() } } }
         }
 
     // --- линза ---
@@ -303,7 +303,7 @@ class TactileTest {
         var secret by mutableStateOf("")
         var text by mutableStateOf("")
         screen.setContent {
-            HubTheme(Accent.CONNECTIONS, effects) {
+            HubTheme(effects) {
                 Column {
                     SecretInput(secret, "API-ключ") { secret = it }
                     Input(text, "Логин") { text = it }
@@ -325,15 +325,15 @@ class TactileTest {
 
     // --- стекло ---
 
-    private fun glass(effects: Effects, dark: Boolean) {
-        show(effects, dark) {
+    private fun glass(effects: Effects) {
+        show(effects) {
             val backdrop = rememberBackdrop()
             Box(Modifier.fillMaxWidth()) {
                 Column(Modifier.backdropSource(backdrop)) {
                     repeat(6) { Text("Строка $it под стеклом", style = MaterialTheme.typography.headlineMedium, color = if (it % 2 == 0) Color.Unspecified else MaterialTheme.colorScheme.primary) }
                 }
                 SurfaceLayer(Modifier.align(Alignment.BottomCenter).padding(12.dp), backdrop) {
-                    HapticLensTabs(listOf(LensItem("a", "Coding", R.drawable.ic_coding), LensItem("b", "Study", R.drawable.ic_study), LensItem("c", "Daily", R.drawable.ic_daily)), chosen, fill = true, track = Color.Transparent) { chosen = it }
+                    HapticLensTabs(listOf(LensItem("a", "Coding", R.drawable.ic_coding), LensItem("b", "Study", R.drawable.ic_study), LensItem("c", "Daily", R.drawable.ic_daily)), chosen, fill = true, plain = true) { chosen = it }
                 }
             }
         }
@@ -341,12 +341,18 @@ class TactileTest {
         screen.onNodeWithText("Coding").performTouchInput { down(center); repeat(10) { moveBy(Offset(way * 0.07f, 0f)) } }
     }
 
+    /** Яркость верхней и нижней кромки панели над серединой пункта Daily. */
+    private fun edges(picture: Bitmap): Pair<Float, Float> {
+        val tab = screen.onNodeWithText("Daily").fetchSemanticsNode().boundsInRoot
+        return picture.getPixel(tab.center.x.toInt(), tab.top.toInt()).luminance to picture.getPixel(tab.center.x.toInt(), tab.bottom.toInt() - 1).luminance
+    }
+
     /** Настоящие RenderEffect и AGSL: ошибка в шейдере здесь - исключение. */
     @Test
     fun `full glass draws`() {
         System.setProperty("robolectric.pixelCopyRenderMode", "hardware")
         try {
-            glass(Effects(motion = true, blur = true, refraction = true), dark = false)
+            glass(Effects(motion = true, blur = true, refraction = true))
             val file = File("build/screenshots/glass-full.png")
             screen.onRoot().captureRoboImage(file)
             // Полоса панели между подписями: под ней крупный текст, но резких границ быть не должно.
@@ -355,7 +361,12 @@ class TactileTest {
             val y = place("Daily").top.toInt() + 6
             val row = (place("Daily").left.toInt() until place("Daily").right.toInt() - 48).map { picture.getPixel(it, y).luminance }
             assertTrue("${row.min()}..${row.max()}", row.zipWithNext { a, b -> abs(a - b) }.max() < 0.03f)
-            assertTrue("размытие должно оставлять след фона", row.max() - row.min() > 0.002f)
+            // Сверху вниз по краю панели, где нет подписей: за стеклом строки и просветы между ними.
+            val tab = place("Daily")
+            val column = (tab.top.toInt() + 6 until tab.bottom.toInt() - 6).map { picture.getPixel(tab.right.toInt() - 40, it).luminance }
+            assertTrue("размытие должно оставлять след фона: ${column.min()}..${column.max()}", column.max() - column.min() > 0.0015f)
+            val (top, bottom) = edges(picture)
+            assertTrue("блик на верхней кромке: $top, $bottom", top > bottom + 0.02f)
         } finally {
             System.clearProperty("robolectric.pixelCopyRenderMode")
         }
@@ -363,15 +374,18 @@ class TactileTest {
 
     @Test
     fun `plain surface draws`() {
-        glass(lively, dark = true)
-        screen.onRoot().captureRoboImage("build/screenshots/glass-plain.png")
+        glass(lively)
+        val file = File("build/screenshots/glass-plain.png")
+        screen.onRoot().captureRoboImage(file)
+        val (top, bottom) = edges(BitmapFactory.decodeFile(file.path))
+        assertEquals(top, bottom, 0.002f) // без стекла кромка ровная
     }
 
     /** Самый старый поддерживаемый Android: шрифты с осями, без шейдеров и новых констант вибрации. */
     @Test
     @Config(sdk = [26])
     fun `works on android 8`() {
-        glass(lively, dark = false)
+        glass(lively)
         screen.onNodeWithText("Coding").performTouchInput { up() }
         assertEquals("b", chosen)
     }

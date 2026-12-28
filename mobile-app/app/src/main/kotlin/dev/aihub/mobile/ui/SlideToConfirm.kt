@@ -2,6 +2,7 @@ package dev.aihub.mobile.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -83,7 +84,7 @@ fun SlideToConfirm(text: String, modifier: Modifier = Modifier, enabled: Boolean
     val fill = if (enabled) scheme.error else scheme.outline
     val onFill = if (enabled) scheme.onError else scheme.surface
     Box(
-        modifier.fillMaxWidth().onSizeChanged { travel = maxOf(1, it.width - taken) }.clip(MaterialTheme.shapes.medium).background(scheme.surfaceContainerHigh)
+        modifier.fillMaxWidth().onSizeChanged { travel = maxOf(1, it.width - taken) }.glass(MaterialTheme.shapes.medium, scheme.surfaceContainerHigh)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 if (enabled) onClick { confirm(); true } else disabled()
@@ -119,7 +120,7 @@ fun SlideToConfirm(text: String, modifier: Modifier = Modifier, enabled: Boolean
                         back()
                     },
                 )
-                .size(THUMB, 48.dp).clip(MaterialTheme.shapes.small).background(fill)
+                .size(THUMB, 48.dp).clip(MaterialTheme.shapes.small).background(fill).border(1.dp, rim(fill), MaterialTheme.shapes.small)
                 .drawBehind {
                     // Шеврон превращается в галочку, когда путь пройден.
                     val done = progress.value >= CONFIRM_AT

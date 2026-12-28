@@ -28,9 +28,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
@@ -1100,6 +1102,33 @@ class AppTest {
         tabs[0].performTouchInput { down(center); repeat(11) { moveBy(Offset(step * 0.2f, 0f)) }; up() }
         wait("удаляется с телефона через 24 часа")
         tabs[2].assertIsSelected()
+    }
+
+    @Test
+    fun `quarantined entry is dropped only by a slide`() {
+        click("Study")
+        click("Школа · 1")
+        wait("Vocabulaire, page 12")
+        requests()
+        fun decisions() = requests().filter { it.target == "/v1/study/quarantine" && it.method == "POST" }
+        click("Убрать")
+        val track = screen.onNodeWithText("Сдвинь, чтобы убрать")
+        screen.onRoot().performTouchInput { swipeUp() } // из-под нижней панели
+        screen.waitForIdle()
+        track.performClick()
+        screen.waitForIdle()
+        assertTrue(decisions().isEmpty())
+        shot("study-discard")
+        slide(track)
+        until { app.study.busy == null }
+        assertEquals("""{"id":"aaaaaaaaaaaa","action":"discard"}""", decisions().single().body!!.utf8())
+    }
+
+    @Test
+    fun `system bars stay light on dark in the day mode`() {
+        val window = screen.activity.window
+        val bars = WindowCompat.getInsetsController(window, window.decorView)
+        assertFalse(bars.isAppearanceLightStatusBars || bars.isAppearanceLightNavigationBars)
     }
 
     @Test

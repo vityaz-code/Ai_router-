@@ -1,9 +1,11 @@
 package dev.aihub.mobile
 
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
@@ -28,11 +30,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.aihub.core.Department
-import dev.aihub.mobile.ui.Accent
 import dev.aihub.mobile.ui.AccountsScreen
 import dev.aihub.mobile.ui.CodingTab
 import dev.aihub.mobile.ui.ConnectionScreen
@@ -50,7 +50,8 @@ import dev.aihub.mobile.ui.rememberBackdrop
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // Тема всегда тёмная, поэтому и значки системных полос всегда светлые.
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         // Снимок экрана для списка недавних система хранит на диске дольше, чем живёт Daily.
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         setContent { Hub(application as HubApp) }
@@ -92,7 +93,7 @@ fun Hub(app: HubApp) {
     val linked = settings || platform != null || !app.connection.ready
     BackHandler(settings && app.connection.ready) { settings = false }
     if (Build.VERSION.SDK_INT < 33) Secure(linked || tab == Department.DAILY)
-    HubTheme(if (linked) Accent.CONNECTIONS else Accent.of(tab)) {
+    HubTheme {
         val backdrop = rememberBackdrop()
         val typing = WindowInsets.isImeVisible
         Scaffold(bottomBar = {
@@ -102,7 +103,7 @@ fun Hub(app: HubApp) {
             if (!typing) SurfaceLayer(Modifier.drawBehind { drawRect(page, Offset(0f, center.y)) }.navigationBarsPadding().padding(horizontal = 12.dp).padding(bottom = 8.dp), backdrop) {
                 val items = Department.entries.map { LensItem(it.id, it.title, ICONS.getValue(it), app.connection.ready) } +
                     LensItem(LINK, "Связь", R.drawable.ic_connection)
-                HapticLensTabs(items, if (linked) LINK else tab.id, fill = true, track = Color.Transparent) { id ->
+                HapticLensTabs(items, if (linked) LINK else tab.id, fill = true, plain = true) { id ->
                     platform = null
                     settings = id == LINK
                     Department.entries.find { it.id == id }?.let { tab = it }

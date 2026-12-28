@@ -15,6 +15,7 @@ import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
@@ -37,7 +38,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -160,7 +160,12 @@ private fun Modifier.press(source: InteractionSource): Modifier {
 @Composable
 fun Primary(text: String, enabled: Boolean = true, wide: Boolean = true, description: String? = null, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
-    Button(onClick, (if (wide) Modifier.fillMaxWidth() else Modifier).heightIn(min = 52.dp).press(source).semantics { description?.let { contentDescription = it } }, enabled, MaterialTheme.shapes.medium, interactionSource = source) {
+    Button(
+        onClick, (if (wide) Modifier.fillMaxWidth() else Modifier).heightIn(min = 52.dp).press(source).semantics { description?.let { contentDescription = it } }, enabled, MaterialTheme.shapes.medium,
+        colors = ButtonDefaults.buttonColors(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer),
+        border = if (enabled) BorderStroke(1.dp, rim(MaterialTheme.colorScheme.primaryContainer)) else null,
+        interactionSource = source,
+    ) {
         Text(text, maxLines = 1)
     }
 }
@@ -171,6 +176,7 @@ fun Secondary(text: String, enabled: Boolean = true, description: String? = null
     val source = remember { MutableInteractionSource() }
     OutlinedButton(
         onClick, Modifier.heightIn(min = 52.dp).press(source).semantics { description?.let { contentDescription = it } }, enabled, MaterialTheme.shapes.medium,
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
         border = BorderStroke(1.dp, if (enabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant),
         interactionSource = source,
     ) {
@@ -207,9 +213,9 @@ fun Status(model: Model) {
 @Composable
 fun Notice(
     text: String,
-    background: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    background: Color = MaterialTheme.colorScheme.surfaceContainer,
     color: Color = MaterialTheme.colorScheme.onSurface,
-) = Surface(Modifier.fillMaxWidth(), MaterialTheme.shapes.small, background) {
+) = Box(Modifier.fillMaxWidth().glass(MaterialTheme.shapes.small, background)) {
     Text(text, Modifier.padding(12.dp), color, style = MaterialTheme.typography.bodyMedium)
 }
 
@@ -218,8 +224,8 @@ fun Notice(
 fun Verdict(verification: Verification) {
     val scheme = MaterialTheme.colorScheme
     val color = when (verification) {
-        Verification.VERIFIED -> LocalSignals.current.good
-        Verification.UNVERIFIED -> LocalSignals.current.warn
+        Verification.VERIFIED -> Signals.good
+        Verification.UNVERIFIED -> Signals.warn
         Verification.DISPUTED -> scheme.error
         Verification.SKIPPED -> scheme.onSurfaceVariant
     }
@@ -261,7 +267,7 @@ fun MarkdownText(text: String) {
                     Inline(block.text)
                 }
                 is Block.Quote -> Inline(block.text, Modifier.padding(start = 12.dp), italic = true)
-                is Block.Code -> Surface(Modifier.fillMaxWidth(), MaterialTheme.shapes.small, scheme.surfaceContainerHigh) {
+                is Block.Code -> Box(Modifier.fillMaxWidth().glass(MaterialTheme.shapes.small)) {
                     Text(
                         block.text, Modifier.horizontalScroll(rememberScrollState()).padding(12.dp),
                         style = MaterialTheme.typography.bodySmall, fontFamily = Mono, softWrap = false,
@@ -324,7 +330,7 @@ fun History(entries: List<HistoryEntry>, fileName: String, export: () -> String)
 /** Работает или нет: галочка или восклицательный знак. Форма разная, поэтому понятно и без цвета. */
 @Composable
 fun Mark(ok: Boolean) {
-    val color = if (ok) LocalSignals.current.good else MaterialTheme.colorScheme.error
+    val color = if (ok) Signals.good else MaterialTheme.colorScheme.error
     Canvas(Modifier.size(16.dp)) {
         val stroke = 2.dp.toPx()
         if (ok) {

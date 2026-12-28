@@ -1,20 +1,20 @@
 package dev.aihub.mobile
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Typography
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import dev.aihub.mobile.ui.Accent
 import dev.aihub.mobile.ui.DeviceTraits
 import dev.aihub.mobile.ui.Effects
 import dev.aihub.mobile.ui.GLASS_ALPHA
+import dev.aihub.mobile.ui.HubColors
 import dev.aihub.mobile.ui.HubType
 import dev.aihub.mobile.ui.Mono
+import dev.aihub.mobile.ui.Signals
 import dev.aihub.mobile.ui.contrast
 import dev.aihub.mobile.ui.isSoftware
-import dev.aihub.mobile.ui.scheme
-import dev.aihub.mobile.ui.signals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,32 +27,40 @@ class ThemeTest {
     }
 
     @Test
-    fun `text is readable with every accent in both themes`() {
-        for (dark in listOf(false, true)) for (accent in Accent.entries) with(scheme(accent, dark)) {
-            val name = "$accent dark=$dark"
-            for (page in listOf(background, surfaceContainerLow, surfaceContainerHigh)) {
-                check("$name text", onSurface, page, 7f)
-                check("$name muted", onSurfaceVariant, page)
-            }
-            check("$name link", primary, background)
-            check("$name lens", onPrimary, primary)
-            check("$name soft", onPrimaryContainer, primaryContainer)
-            check("$name error", error, background)
-            check("$name slide", onError, error)
-            check("$name notice", onErrorContainer, errorContainer)
-            check("$name verified", signals(dark).good, background)
-            check("$name unverified", signals(dark).warn, background)
-            check("$name field border", outline, background, 3f)
-            check("$name lens on track", primary, surfaceContainerHigh, 3f)
+    fun `text is readable`() = with(HubColors) {
+        for (page in listOf(background, surfaceContainer, surfaceContainerHigh)) {
+            check("text", onSurface, page, 7f)
+            check("muted", onSurfaceVariant, page)
+            check("scale and lens edge", primary, page, 3f)
         }
+        check("link", primary, background)
+        check("button and lens", onPrimaryContainer, primaryContainer)
+        check("button on page", primaryContainer, background, 3f)
+        check("switch", onPrimary, primary, 3f)
+        check("error", error, background)
+        check("slide", onError, error)
+        check("notice", onErrorContainer, errorContainer)
+        check("verified", Signals.good, background)
+        check("unverified", Signals.warn, background)
+        check("field border", outline, background, 3f)
     }
 
     @Test
-    fun `glass stays readable over any content`() {
-        for (dark in listOf(false, true)) with(scheme(Accent.CODING, dark)) {
-            for (behind in listOf(Color.Black, Color.White) + Accent.entries.map { (if (dark) it.dark else it.light).main }) {
-                check("dark=$dark behind=$behind", onSurfaceVariant, surfaceContainer.copy(alpha = GLASS_ALPHA).compositeOver(behind))
-            }
+    fun `glass stays readable over any content`() = with(HubColors) {
+        for (behind in listOf(Color.Black, Color.White, primary, error)) {
+            check("behind=$behind", onSurfaceVariant, surfaceContainer.copy(alpha = GLASS_ALPHA).compositeOver(behind))
+        }
+    }
+
+    /** Незаданный цвет Material берёт из своей фиолетовой палитры. */
+    @Test
+    fun `no purple is left from material`() {
+        val colors = ColorScheme::class.java.methods
+            .filter { it.name.startsWith("get") && it.returnType == Long::class.java && it.parameterCount == 0 && "Fixed" !in it.name }
+            .associate { it.name to Color((it.invoke(HubColors) as Long).toULong()) }
+        assertTrue("${colors.size}", colors.size >= 30)
+        for ((name, color) in colors) {
+            assertFalse("$name $color", color.red > color.green + 0.05f && color.blue > color.green + 0.05f)
         }
     }
 

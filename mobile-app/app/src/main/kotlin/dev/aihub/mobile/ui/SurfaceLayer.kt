@@ -12,14 +12,18 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 
 /** Содержимое, которое видно сквозь стекло. Живёт в памяти GPU, на диск не попадает. */
@@ -43,7 +47,32 @@ fun Modifier.backdropSource(backdrop: Backdrop?): Modifier = if (backdrop == nul
     }
 
 /** Непрозрачность стекла. При ней текст читается поверх любого фона, это проверяет ThemeTest. */
-const val GLASS_ALPHA = 0.88f
+const val GLASS_ALPHA = 0.92f
+
+/**
+ * Приподнятая поверхность: заливка, тонкая линия по краю и блик на верхней кромке.
+ * С backdrop сквозь неё видно размытое содержимое. Слабое устройство, старый Android, энергосбережение
+ * или «Удалить анимации» - сплошная заливка и ровная линия.
+ */
+@Composable
+fun Modifier.glass(
+    shape: Shape,
+    color: Color = MaterialTheme.colorScheme.surfaceContainer,
+    edge: Color = MaterialTheme.colorScheme.outlineVariant,
+    backdrop: Backdrop? = null,
+): Modifier =
+    clip(shape).then(if (backdrop == null) Modifier.background(color) else Modifier.frosted(backdrop, color))
+        .border(1.dp, rim(edge), shape)
+
+/** Кромка цвета edge, сверху светлее. Без стекла - просто edge. */
+@Composable
+fun rim(edge: Color): Brush =
+    if (LocalEffects.current.blur) rim(edge, 0f, with(LocalDensity.current) { RIM.toPx() }) else SolidColor(edge)
+
+internal val RIM = 24.dp
+
+internal fun rim(edge: Color, top: Float, depth: Float) =
+    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.24f).compositeOver(edge), edge), top, top + depth)
 
 /** Поверхность, лежащая над содержимым: матовое стекло или, без размытия, сплошная заливка. */
 @Composable
@@ -52,14 +81,10 @@ fun SurfaceLayer(
     backdrop: Backdrop? = null,
     shape: Shape = MaterialTheme.shapes.large,
     content: @Composable () -> Unit,
-) {
-    val color = MaterialTheme.colorScheme.surfaceContainer
-    val fill = if (backdrop == null) Modifier.background(color) else Modifier.glass(backdrop, color)
-    Box(modifier.clip(shape).then(fill).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)) { content() }
-}
+) = Box(modifier.glass(shape, backdrop = backdrop)) { content() }
 
 @Composable
-private fun Modifier.glass(backdrop: Backdrop, color: Color): Modifier {
+private fun Modifier.frosted(backdrop: Backdrop, color: Color): Modifier {
     val blurred = rememberGraphicsLayer()
     val place = remember { Backdrop(blurred) }
     val page = MaterialTheme.colorScheme.background
