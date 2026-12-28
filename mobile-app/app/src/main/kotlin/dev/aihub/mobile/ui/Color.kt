@@ -30,6 +30,17 @@ val HubColors = darkColorScheme(
     errorContainer = Color(0xFF4A2329), onErrorContainer = Color(0xFFFFDAD7),
 )
 
+/** Steel, разбавленный светом: мелкий текст ссылок на стекле самим Steel не дотягивает до 4,5:1. */
+val LinkText = Color(0xFF719DCC)
+
+/** Кнопка и линза: сверху чуть светлее, снизу темнее. Середина - Slate. */
+internal val PillTop = Color(0xFF527497)
+internal val PillBottom = Color(0xFF3F5D7A)
+
+/** Самые светлые точки фона. Дальше они растворяются в Base. */
+internal val WashTop = Color(0xFF1D3045)
+internal val WashSide = Color(0xFF17293C)
+
 /** Цвета результатов проверки. Отказ - это scheme.error. */
 object Signals {
     val good = Color(0xFF7FBF8E)

@@ -82,7 +82,7 @@ fun DailyTab(model: DailyModel) {
         Timeline(messages, list, now)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), list, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             items(messages, key = { it.id }) { Bubble(it, now) }
-            partial?.let { text -> item(key = "partial") { MarkdownText(text.ifEmpty { "…" }) } }
+            partial?.let { text -> item(key = "partial") { Answer(text.ifEmpty { "…" }) } }
         }
         model.error?.let { Status(model) }
         if (model.offerWithoutHistory) {
@@ -125,12 +125,15 @@ private fun Bubble(stored: Stored<DailyMessage>, now: Long) {
         }
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            MarkdownText(message.text)
+            Answer(message.text)
             message.factCheck?.takeIf { it.status != "skipped" }?.let { Verdict(Verification.of(it.status)) }
             Muted(if (message.failed) "ответ оборван, $left" else left)
         }
     }
 }
+
+@Composable
+private fun Answer(text: String) = Box(Modifier.glass(MaterialTheme.shapes.large).padding(horizontal = 16.dp, vertical = 12.dp)) { MarkdownText(text) }
 
 @Composable
 private fun Composer(model: DailyModel) {

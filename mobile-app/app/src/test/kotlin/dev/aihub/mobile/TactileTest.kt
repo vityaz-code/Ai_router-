@@ -55,6 +55,7 @@ import dev.aihub.mobile.ui.HapticLensTabs
 import dev.aihub.mobile.ui.HubTheme
 import dev.aihub.mobile.ui.Input
 import dev.aihub.mobile.ui.LensItem
+import dev.aihub.mobile.ui.Primary
 import dev.aihub.mobile.ui.SecretInput
 import dev.aihub.mobile.ui.SlideToConfirm
 import dev.aihub.mobile.ui.SurfaceLayer
@@ -292,6 +293,7 @@ class TactileTest {
         shadowOf(screen.activity.getSystemService(ActivityManager::class.java)).setIsLowRamDevice(true)
         val effects = systemEffects()()
         assertFalse(effects.blur || effects.refraction)
+        assertFalse(effects.depth)
         assertTrue(effects.motion) // пружины дешёвые, остаются
     }
 
@@ -310,7 +312,7 @@ class TactileTest {
                 }
             }
         }
-        for (mode in listOf(Effects(), lively, Effects(motion = true, blur = true, refraction = true))) {
+        for (mode in listOf(Effects(), lively, Effects(motion = true, depth = true, blur = true, refraction = true))) {
             effects = mode
             secret = ""; text = ""
             val field = screen.onNodeWithText("API-ключ").assert(hasSetTextAction()).assert(isEnabled())
@@ -352,7 +354,7 @@ class TactileTest {
     fun `full glass draws`() {
         System.setProperty("robolectric.pixelCopyRenderMode", "hardware")
         try {
-            glass(Effects(motion = true, blur = true, refraction = true))
+            glass(Effects(motion = true, depth = true, blur = true, refraction = true))
             val file = File("build/screenshots/glass-full.png")
             screen.onRoot().captureRoboImage(file)
             // Полоса панели между подписями: под ней крупный текст, но резких границ быть не должно.
@@ -370,6 +372,48 @@ class TactileTest {
         } finally {
             System.clearProperty("robolectric.pixelCopyRenderMode")
         }
+    }
+
+    /** Энергосбережение, старый Android, неизвестный GPU: размытия нет, но стекло не превращается в плоский прямоугольник. */
+    @Test
+    fun `depth does not need blur`() {
+        glass(Effects(motion = true, depth = true))
+        val file = File("build/screenshots/glass-depth.png")
+        screen.onRoot().captureRoboImage(file)
+        val picture = BitmapFactory.decodeFile(file.path)
+        val (top, bottom) = edges(picture)
+        assertTrue("$top, $bottom", top > bottom + 0.02f)
+        // Резкие буквы страницы сквозь панель не видны.
+        val tab = screen.onNodeWithText("Daily").fetchSemanticsNode().boundsInRoot
+        val row = (tab.left.toInt() until tab.right.toInt() - 48).map { picture.getPixel(it, tab.top.toInt() + 6).luminance }
+        assertTrue("${row.min()}..${row.max()}", row.max() - row.min() < 0.002f)
+    }
+
+    @Test
+    fun `main button is a pill with a sheen and a tick`() {
+        var clicks = 0
+        fun colors(name: String): Pair<Float, Float> {
+            val file = File("build/screenshots/$name.png")
+            screen.onRoot().captureRoboImage(file)
+            val picture = BitmapFactory.decodeFile(file.path)
+            val at = screen.onNodeWithContentDescription("Подключить: Claude").assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
+            val x = at.left.toInt() + 40
+            assertEquals(picture.getPixel(2, 2), picture.getPixel(at.left.toInt() + 2, at.top.toInt() + 2)) // углы капсулы пусты
+            return picture.getPixel(x, at.top.toInt() + 12).luminance to picture.getPixel(x, at.bottom.toInt() - 12).luminance
+        }
+        var effects by mutableStateOf(Effects(motion = true, depth = true))
+        screen.setContent {
+            view = LocalView.current
+            HubTheme(effects) { Surface(Modifier.fillMaxSize()) { Box(Modifier.padding(20.dp)) { Primary("Подключить", wide = false, description = "Подключить: Claude") { clicks++ } } } }
+        }
+        val (top, bottom) = colors("pill")
+        assertTrue("$top, $bottom", top > bottom + 0.02f)
+        screen.onNodeWithContentDescription("Подключить: Claude").performClick()
+        assertEquals(1, clicks)
+        assertEquals(HapticFeedbackConstants.CLOCK_TICK, haptic)
+        effects = Effects()
+        val (flatTop, flatBottom) = colors("pill-plain")
+        assertEquals(flatTop, flatBottom, 0.001f)
     }
 
     @Test

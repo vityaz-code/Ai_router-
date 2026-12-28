@@ -42,12 +42,12 @@ data class DeviceTraits(
 )
 
 /**
- * Что разрешено рисовать. По умолчанию ничего: стекло включается, только когда известно,
- * что устройство его потянет.
+ * Что разрешено рисовать. По умолчанию ничего. depth - объём: фон с мягким светом, градиенты, блики на кромках.
+ * Он почти бесплатный и не зависит от GPU. blur и refraction включаются, только когда устройство их потянет.
  */
-data class Effects(val motion: Boolean = false, val blur: Boolean = false, val refraction: Boolean = false) {
+data class Effects(val motion: Boolean = false, val depth: Boolean = false, val blur: Boolean = false, val refraction: Boolean = false) {
     /** Возврат линзы и бегунка на место: с лёгким перелётом или сразу. */
-    fun settle(): AnimationSpec<Float> = if (motion) spring(dampingRatio = 0.7f, stiffness = 420f) else snap()
+    fun settle(): AnimationSpec<Float> = if (motion) spring(dampingRatio = 0.78f, stiffness = 380f) else snap()
 
     companion object {
         fun of(device: DeviceTraits): Effects {
@@ -55,6 +55,7 @@ data class Effects(val motion: Boolean = false, val blur: Boolean = false, val r
                 device.hardwareCanvas && !device.softwareGpu
             return Effects(
                 motion = !device.reducedMotion,
+                depth = !device.reducedMotion && !device.lowRam,
                 blur = glass && device.sdk >= Build.VERSION_CODES.S, // RenderEffect
                 refraction = glass && device.sdk >= Build.VERSION_CODES.TIRAMISU, // RuntimeShader
             )

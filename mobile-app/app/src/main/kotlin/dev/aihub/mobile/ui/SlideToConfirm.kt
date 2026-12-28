@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -84,7 +85,7 @@ fun SlideToConfirm(text: String, modifier: Modifier = Modifier, enabled: Boolean
     val fill = if (enabled) scheme.error else scheme.outline
     val onFill = if (enabled) scheme.onError else scheme.surface
     Box(
-        modifier.fillMaxWidth().onSizeChanged { travel = maxOf(1, it.width - taken) }.glass(MaterialTheme.shapes.medium, scheme.surfaceContainerHigh)
+        modifier.fillMaxWidth().onSizeChanged { travel = maxOf(1, it.width - taken) }.glass(CircleShape, scheme.surfaceContainerHigh)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 if (enabled) onClick { confirm(); true } else disabled()
@@ -98,7 +99,7 @@ fun SlideToConfirm(text: String, modifier: Modifier = Modifier, enabled: Boolean
             .drawBehind { // пройденный путь
                 val inset = 4.dp.toPx()
                 val width = progress.value.coerceAtLeast(0f) * travel + THUMB.toPx()
-                drawRoundRect(fill, Offset(inset, inset), Size(width, size.height - inset * 2), CornerRadius(9.dp.toPx()), alpha = 0.22f)
+                drawRoundRect(fill, Offset(inset, inset), Size(width, size.height - inset * 2), CornerRadius(size.height / 2 - inset), alpha = 0.22f)
             }
             .heightIn(min = 56.dp),
         Alignment.CenterStart,
@@ -120,7 +121,7 @@ fun SlideToConfirm(text: String, modifier: Modifier = Modifier, enabled: Boolean
                         back()
                     },
                 )
-                .size(THUMB, 48.dp).clip(MaterialTheme.shapes.small).background(fill).border(1.dp, rim(fill), MaterialTheme.shapes.small)
+                .size(THUMB, 48.dp).clip(CircleShape).background(fill).border(1.dp, rim(fill), CircleShape)
                 .drawBehind {
                     // Шеврон превращается в галочку, когда путь пройден.
                     val done = progress.value >= CONFIRM_AT

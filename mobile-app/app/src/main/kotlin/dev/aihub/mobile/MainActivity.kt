@@ -1,6 +1,6 @@
 package dev.aihub.mobile
 
-import android.graphics.Color
+import android.graphics.Color.TRANSPARENT
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.aihub.core.Department
@@ -43,6 +44,7 @@ import dev.aihub.mobile.ui.LensItem
 import dev.aihub.mobile.ui.LocalDock
 import dev.aihub.mobile.ui.StudyTab
 import dev.aihub.mobile.ui.SurfaceLayer
+import dev.aihub.mobile.ui.ambient
 import dev.aihub.mobile.ui.backdropSource
 import dev.aihub.mobile.ui.platformOf
 import dev.aihub.mobile.ui.rememberBackdrop
@@ -51,7 +53,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Тема всегда тёмная, поэтому и значки системных полос всегда светлые.
-        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+        enableEdgeToEdge(SystemBarStyle.dark(TRANSPARENT), SystemBarStyle.dark(TRANSPARENT))
         // Снимок экрана для списка недавних система хранит на диске дольше, чем живёт Daily.
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         setContent { Hub(application as HubApp) }
@@ -96,7 +98,7 @@ fun Hub(app: HubApp) {
     HubTheme {
         val backdrop = rememberBackdrop()
         val typing = WindowInsets.isImeVisible
-        Scaffold(bottomBar = {
+        Scaffold(Modifier.ambient(), containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground, bottomBar = {
             // При наборе панель всё равно закрыта клавиатурой.
             // Ниже середины панели страница обрывается, чтобы строки не торчали из-под края.
             val page = MaterialTheme.colorScheme.background

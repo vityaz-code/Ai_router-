@@ -11,8 +11,15 @@ import dev.aihub.mobile.ui.Effects
 import dev.aihub.mobile.ui.GLASS_ALPHA
 import dev.aihub.mobile.ui.HubColors
 import dev.aihub.mobile.ui.HubType
+import dev.aihub.mobile.ui.CARD_ALPHA
+import dev.aihub.mobile.ui.LinkText
 import dev.aihub.mobile.ui.Mono
+import dev.aihub.mobile.ui.PillBottom
+import dev.aihub.mobile.ui.PillTop
+import dev.aihub.mobile.ui.SHEEN
 import dev.aihub.mobile.ui.Signals
+import dev.aihub.mobile.ui.WashSide
+import dev.aihub.mobile.ui.WashTop
 import dev.aihub.mobile.ui.contrast
 import dev.aihub.mobile.ui.isSoftware
 import org.junit.Assert.assertEquals
@@ -33,8 +40,20 @@ class ThemeTest {
             check("muted", onSurfaceVariant, page)
             check("scale and lens edge", primary, page, 3f)
         }
-        check("link", primary, background)
-        check("button and lens", onPrimaryContainer, primaryContainer)
+        // Самое светлое место: карточка со светом сверху над самой яркой точкой фона.
+        for (wash in listOf(background, WashTop, WashSide)) {
+            check("muted on wash $wash", onSurfaceVariant, wash)
+            check("link on wash $wash", LinkText, wash)
+            for (fill in listOf(surfaceContainer, surfaceContainerHigh)) {
+                val card = SHEEN.compositeOver(fill.copy(alpha = CARD_ALPHA).compositeOver(wash))
+                check("text on card", onSurface, card, 7f)
+                if (fill == surfaceContainer) { // на вложенных плашках только основной текст
+                    check("muted on card", onSurfaceVariant, card)
+                    check("link on card", LinkText, card)
+                }
+            }
+        }
+        for (fill in listOf(primaryContainer, PillTop, PillBottom)) check("button and lens", onPrimaryContainer, fill)
         check("button on page", primaryContainer, background, 3f)
         check("switch", onPrimary, primary, 3f)
         check("error", error, background)
@@ -81,13 +100,14 @@ class ThemeTest {
 
     @Test
     fun `glass needs a capable device`() {
-        assertEquals(Effects(motion = true, blur = true, refraction = true), Effects.of(flagship))
-        assertEquals(Effects(motion = true, blur = true), Effects.of(flagship.copy(sdk = 31)))
-        val plain = Effects(motion = true)
+        assertEquals(Effects(motion = true, depth = true, blur = true, refraction = true), Effects.of(flagship))
+        assertEquals(Effects(motion = true, depth = true, blur = true), Effects.of(flagship.copy(sdk = 31)))
+        val plain = Effects(motion = true, depth = true) // объём остаётся
         for (weak in listOf(
-            flagship.copy(sdk = 30), flagship.copy(lowRam = true), flagship.copy(hardwareCanvas = false),
+            flagship.copy(sdk = 30), flagship.copy(hardwareCanvas = false),
             flagship.copy(softwareGpu = true), flagship.copy(powerSave = true),
         )) assertEquals("$weak", plain, Effects.of(weak))
+        assertEquals(Effects(motion = true), Effects.of(flagship.copy(lowRam = true)))
         assertEquals(Effects(), Effects.of(flagship.copy(reducedMotion = true)))
     }
 

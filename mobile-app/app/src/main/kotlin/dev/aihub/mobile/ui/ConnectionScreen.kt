@@ -58,8 +58,8 @@ fun ConnectionScreen(model: ConnectionModel, accounts: AccountsModel, onPlatform
                 if (advanced) "Свернуть" else "Развернуть",
                 description = if (advanced) "Свернуть токены gateway" else "Развернуть токены gateway",
             ) { haptics.select(); advanced = !advanced }
+            if (advanced) Advanced(model, accounts)
         }
-        if (advanced) Advanced(model, accounts)
     }
 }
 
@@ -88,7 +88,7 @@ private fun PlatformRow(model: AccountsModel, target: Any, onPlatform: (String) 
 fun EndpointInput(model: ConnectionModel) {
     OutlinedTextField(
         model.endpoint, { model.endpoint = it }, Modifier.fillMaxWidth(), label = { Text("Адрес gateway") },
-        placeholder = { Text("http://100.64.0.1:8080") }, singleLine = true, shape = MaterialTheme.shapes.medium,
+        placeholder = { Text("http://100.64.0.1:8080") }, singleLine = true, shape = MaterialTheme.shapes.medium, colors = fieldColors(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
     )
     Muted("Gateway доступен только внутри твоей VPN: Tailscale или WireGuard.")

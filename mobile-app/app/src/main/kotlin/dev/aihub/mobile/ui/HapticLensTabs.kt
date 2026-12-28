@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +43,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -141,9 +143,9 @@ fun <T> HapticLensTabs(
         val rect = lens() ?: return@drawWithContent
         // На скорости линза вытягивается вдоль движения и чуть худеет.
         val stretch = if (effects.motion) (abs(position.velocity) * 0.012f).coerceAtMost(0.16f) else 0f
-        drawLens(rect.inflate(rect.width * stretch / 2, -rect.height * stretch / 4), scheme, effects.blur, refracted, shader)
+        drawLens(rect.inflate(rect.width * stretch / 2, -rect.height * stretch / 4), scheme, effects.depth, refracted, shader)
     }
-    Box(if (plain) modifier.clip(MaterialTheme.shapes.medium) else modifier.glass(MaterialTheme.shapes.medium)) {
+    Box(if (plain) modifier.clip(MaterialTheme.shapes.extraLarge) else modifier.glass(CircleShape)) {
         Row(
             if (fill) row.fillMaxWidth() else Modifier.horizontalScroll(scroll).then(row),
             Arrangement.Start, Alignment.CenterVertically,
@@ -198,12 +200,15 @@ private fun Rect.inflate(x: Float, y: Float) = Rect(left - x, top - y, right + x
  * Содержимое рисуется второй раз, уже внутри линзы и цветом текста на акценте. Без шейдера это обычная
  * перекраска по контуру: она работает на любом Android и стоит один дополнительный проход маленькой области.
  */
-private fun ContentDrawScope.drawLens(bounds: Rect, scheme: ColorScheme, shine: Boolean, layer: GraphicsLayer?, shader: Any?) {
+private fun ContentDrawScope.drawLens(bounds: Rect, scheme: ColorScheme, depth: Boolean, layer: GraphicsLayer?, shader: Any?) {
     val rect = bounds.inflate(-4.dp.toPx(), -4.dp.toPx())
-    val radius = 9.dp.toPx()
+    val radius = minOf(rect.height / 2, 24.dp.toPx())
     val shape = Path().apply { addRoundRect(RoundRect(rect, CornerRadius(radius))) }
     val onColor = scheme.onPrimaryContainer
-    drawPath(shape, scheme.primaryContainer)
+    if (depth) {
+        drawPath(shape, scheme.primary, alpha = 0.28f, style = Stroke(5.dp.toPx())) // мягкий ободок вокруг капсулы
+        drawPath(shape, pill(rect.top, rect.bottom))
+    } else drawPath(shape, scheme.primaryContainer)
     clipPath(shape) {
         if (layer != null && shader is LensShader && Build.VERSION.SDK_INT >= 33) {
             layer.record { this@drawLens.drawContent() }
@@ -216,8 +221,8 @@ private fun ContentDrawScope.drawLens(bounds: Rect, scheme: ColorScheme, shine: 
             canvas.restore()
         }
     }
-    // Кромка отделяет линзу от дорожки, поэтому есть всегда, а блик на ней - только со стеклом.
-    val edge = if (shine) rim(scheme.primary, rect.top, RIM.toPx()) else SolidColor(scheme.primary)
+    // Кромка отделяет линзу от дорожки, поэтому есть всегда, а блик на ней - только с объёмом.
+    val edge = if (depth) ShaderBrush(specular(scheme.primary, rect)) else SolidColor(scheme.primary)
     drawPath(shape, edge, style = Stroke(1.dp.toPx()))
 }
 

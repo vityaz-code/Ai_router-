@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +39,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +52,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -114,14 +118,21 @@ fun Page(title: String, subtitle: String? = null, content: @Composable ColumnSco
 fun Title(text: String, modifier: Modifier = Modifier) =
     Text(text, modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
 
-/** Раздел страницы: линия, подзаголовок и содержимое. Без рамки и фона, поэтому карточек в карточках нет. */
+private val LocalInCard = compositionLocalOf { false }
+
+/** Раздел страницы - стеклянная карточка. Раздел внутри раздела отделяется только линией: карточек в карточках нет. */
 @Composable
-fun Section(title: String? = null, content: @Composable ColumnScope.() -> Unit) =
-    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
-        HorizontalDivider()
-        title?.let { Text(it, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium) }
-        content()
+fun Section(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    val nested = LocalInCard.current
+    val frame = if (nested) Modifier else Modifier.glass(MaterialTheme.shapes.large).padding(16.dp)
+    CompositionLocalProvider(LocalInCard provides true) {
+        Column(Modifier.fillMaxWidth().then(frame), Arrangement.spacedBy(12.dp)) {
+            if (nested) HorizontalDivider()
+            title?.let { Text(it, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium) }
+            content()
+        }
     }
+}
 
 @Composable
 fun Muted(text: String, modifier: Modifier = Modifier) = Text(
@@ -132,8 +143,11 @@ fun Muted(text: String, modifier: Modifier = Modifier) = Text(
 fun Input(value: String, label: String, lines: Int = 1, onChange: (String) -> Unit) = OutlinedTextField(
     value, onChange, Modifier.fillMaxWidth(),
     label = { Text(label) }, singleLine = lines == 1, minLines = lines, maxLines = maxOf(lines, 8),
-    shape = MaterialTheme.shapes.medium,
+    shape = MaterialTheme.shapes.medium, colors = fieldColors(),
 )
+
+@Composable
+fun fieldColors() = OutlinedTextFieldDefaults.colors(focusedLabelColor = LinkText)
 
 /** Токен, ключ или пароль: на экране только точки, клавиатура ничего не запоминает. */
 @Composable
@@ -144,7 +158,7 @@ fun SecretInput(
     label = { Text(label) },
     placeholder = placeholder?.let { { Text(it) } },
     supportingText = support?.let { { Text(it) } },
-    singleLine = true, shape = MaterialTheme.shapes.medium,
+    singleLine = true, shape = MaterialTheme.shapes.medium, colors = fieldColors(),
     visualTransformation = PasswordVisualTransformation(),
     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
 )
@@ -157,13 +171,20 @@ private fun Modifier.press(source: InteractionSource): Modifier {
     return graphicsLayer { scaleX = scale; scaleY = scale }
 }
 
+/** Главная кнопка - стеклянная капсула: свет сверху, тонкая кромка, отклик на нажатие. */
 @Composable
 fun Primary(text: String, enabled: Boolean = true, wide: Boolean = true, description: String? = null, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
+    val haptics = rememberHaptics()
+    val scheme = MaterialTheme.colorScheme
+    val glass = enabled && LocalEffects.current.depth
     Button(
-        onClick, (if (wide) Modifier.fillMaxWidth() else Modifier).heightIn(min = 52.dp).press(source).semantics { description?.let { contentDescription = it } }, enabled, MaterialTheme.shapes.medium,
-        colors = ButtonDefaults.buttonColors(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer),
-        border = if (enabled) BorderStroke(1.dp, rim(MaterialTheme.colorScheme.primaryContainer)) else null,
+        { haptics.select(); onClick() },
+        (if (wide) Modifier.fillMaxWidth() else Modifier).heightIn(min = 52.dp).press(source).semantics { description?.let { contentDescription = it } }
+            .drawBehind { if (glass) drawRoundRect(pill(0f, size.height), cornerRadius = CornerRadius(size.height / 2)) },
+        enabled, CircleShape,
+        colors = ButtonDefaults.buttonColors(if (glass) Color.Transparent else scheme.primaryContainer, scheme.onPrimaryContainer),
+        border = if (enabled) BorderStroke(1.dp, rim(scheme.primary)) else null,
         interactionSource = source,
     ) {
         Text(text, maxLines = 1)
@@ -175,7 +196,7 @@ fun Primary(text: String, enabled: Boolean = true, wide: Boolean = true, descrip
 fun Secondary(text: String, enabled: Boolean = true, description: String? = null, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     OutlinedButton(
-        onClick, Modifier.heightIn(min = 52.dp).press(source).semantics { description?.let { contentDescription = it } }, enabled, MaterialTheme.shapes.medium,
+        onClick, Modifier.heightIn(min = 52.dp).press(source).semantics { description?.let { contentDescription = it } }, enabled, CircleShape,
         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
         border = BorderStroke(1.dp, if (enabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant),
         interactionSource = source,
@@ -187,7 +208,7 @@ fun Secondary(text: String, enabled: Boolean = true, description: String? = null
 /** Второстепенное действие: текст цветом акцента, выровненный по краю страницы. */
 @Composable
 fun Action(
-    text: String, enabled: Boolean = true, color: Color = MaterialTheme.colorScheme.primary, description: String? = null, onClick: () -> Unit,
+    text: String, enabled: Boolean = true, color: Color = LinkText, description: String? = null, onClick: () -> Unit,
 ) = TextButton(
     onClick, Modifier.semantics { description?.let { contentDescription = it } }, enabled = enabled, shape = MaterialTheme.shapes.small,
     colors = ButtonDefaults.textButtonColors(contentColor = color), contentPadding = PaddingValues(vertical = 8.dp),
@@ -213,10 +234,10 @@ fun Status(model: Model) {
 @Composable
 fun Notice(
     text: String,
-    background: Color = MaterialTheme.colorScheme.surfaceContainer,
+    background: Color = if (LocalInCard.current) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
     color: Color = MaterialTheme.colorScheme.onSurface,
-) = Box(Modifier.fillMaxWidth().glass(MaterialTheme.shapes.small, background)) {
-    Text(text, Modifier.padding(12.dp), color, style = MaterialTheme.typography.bodyMedium)
+) = Box(Modifier.fillMaxWidth().glass(MaterialTheme.shapes.medium, background)) {
+    Text(text, Modifier.padding(horizontal = 16.dp, vertical = 14.dp), color, style = MaterialTheme.typography.bodyMedium)
 }
 
 /** Метка проверки ответа. Это смысл, а не украшение: [UNVERIFIED] обязана быть видна. */
@@ -267,7 +288,7 @@ fun MarkdownText(text: String) {
                     Inline(block.text)
                 }
                 is Block.Quote -> Inline(block.text, Modifier.padding(start = 12.dp), italic = true)
-                is Block.Code -> Box(Modifier.fillMaxWidth().glass(MaterialTheme.shapes.small)) {
+                is Block.Code -> Box(Modifier.fillMaxWidth().glass(MaterialTheme.shapes.small, scheme.surfaceContainerHigh)) {
                     Text(
                         block.text, Modifier.horizontalScroll(rememberScrollState()).padding(12.dp),
                         style = MaterialTheme.typography.bodySmall, fontFamily = Mono, softWrap = false,
