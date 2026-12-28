@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="icon_background">#0E1621</color>
+    <!-- Совпадает с фоном из Color.kt: при запуске нет вспышки другого цвета. -->
+    <color name="window">#0E1621</color>
+    <style name="Theme.Sandbox" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+    </style>
+</resources>
