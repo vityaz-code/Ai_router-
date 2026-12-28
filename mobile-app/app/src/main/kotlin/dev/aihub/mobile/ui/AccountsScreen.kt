@@ -1,6 +1,7 @@
 package dev.aihub.mobile.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,14 +14,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.aihub.core.Department
 import dev.aihub.core.Form
 import dev.aihub.core.Provider
 import dev.aihub.core.ProviderStatus
 import dev.aihub.core.School
 import dev.aihub.core.SchoolStatus
+import dev.aihub.core.SignInKind
+import dev.aihub.core.SignInWay
 import dev.aihub.mobile.AccountsModel
+import dev.aihub.mobile.openPage
 import java.time.OffsetDateTime
 
 private val STATUS = mapOf(
@@ -33,18 +40,19 @@ private val STATUS = mapOf(
     "not_configured" to "не настроено",
     "router_unavailable" to "сервер отдела не ответил",
 )
-private val HINTS = mapOf(
-    Provider.ANTHROPIC to "Ключ из Claude Console. Подписка Claude сюда не подходит.",
-    School.PRONOTE to "Не проверяй неверный пароль много раз подряд: PRONOTE может заблокировать вход.",
-    School.IMAP to "Для Gmail нужен пароль приложения.",
-)
 
 @Composable
 fun AccountsScreen(model: AccountsModel, onClose: () -> Unit) {
     BackHandler(onBack = onClose)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val activity = LocalActivity.current
     DisposableEffect(Unit) {
         model.load()
-        onDispose(model::forgetInput)
+        onDispose {
+            model.forgetInput()
+            // Экран закрыли - вход отменяется. Поворот или выгрузка экрана, пока открыт браузер, его не прерывают.
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && activity?.isChangingConfigurations != true) model.cancelSignIn()
+        }
     }
     var school by rememberSaveable { mutableStateOf(false) }
     Page("Подключения", "Сохранённые ключи и пароли сервер не показывает: только статус.") {
@@ -88,12 +96,15 @@ private fun Target(
     var form by rememberSaveable(title) { mutableStateOf(forms.first()) }
     status()
     if (forms.size > 1) Choice(forms.map { it to it.title }, form) { form = it }
+    val free = model.busy == null
+    // Ключ сначала берут на сайте. Для остальных способов сайту или Google нужны поля, поэтому вход под ними.
+    val siteFirst = SignInWay.of(target, form).kind == SignInKind.PASTE
+    if (siteFirst) SignIn(model, target, form, free, replaces(form))
     for (field in form.fields) {
         if (field.secret) SecretInput(model.value(target, field), field.label) { model.type(target, field, it) }
         else Input(model.value(target, field), field.label) { model.type(target, field, it) }
     }
-    HINTS[target]?.let { Muted(it) }
-    val free = model.busy == null
+    if (!siteFirst) SignIn(model, target, form, free, replaces(form))
     val ready = free && model.complete(target, form)
     // Введённое с телефона нельзя прочитать обратно, поэтому замена требует жеста. Первая запись - нет.
     if (replaces(form)) SlideToConfirm("Сдвинь, чтобы заменить", enabled = ready) { onSave(form) }
@@ -102,6 +113,37 @@ private fun Target(
         Secondary("Проверить", free && configured, onTest)
     }
     if (model.active == target) Status(model)
+}
+
+/** Вход или регистрация на сайте платформы. Подпись честно говорит, что вернётся оттуда само, а что нет. */
+@Composable
+private fun SignIn(model: AccountsModel, target: Any, form: Form, free: Boolean, replaces: Boolean) {
+    val context = LocalActivity.current ?: LocalContext.current
+    val way = SignInWay.of(target, form)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(way.kind.title)
+        Muted(way.note)
+    }
+    val open = { url: String -> openPage(context, url) }
+    val handoff = model.handoff?.takeIf { it.target == target && it.form == form }
+    if (handoff?.waiting == true) {
+        Notice("Жду ответа Google, не больше 10 минут. После разрешения нажми «Вернуться в ai-hub» или закрой вкладку.")
+        Action("Отменить вход", onClick = model::cancelSignIn)
+        return
+    }
+    if (way.kind == SignInKind.OAUTH) {
+        val ready = free && listOf("client_id", "client_secret").none { id -> model.value(target, form.fields.first { it.name == id }).isBlank() }
+        if (replaces) SlideToConfirm("Сдвинь, чтобы войти заново", enabled = ready) { model.signInWithGoogle(target, form, open) }
+        else Secondary(way.action!!, ready) { model.signInWithGoogle(target, form, open) }
+        Action("Создать OAuth client в Google Cloud") { model.openSite(target, form, SignInWay.GOOGLE_CLIENTS, open) }
+    } else if (way.action != null) {
+        val page = way.page ?: SignInWay.schoolPage(model.value(target, form.fields.first { it.name == "url" }))
+        Secondary(way.action!!, page != null) { model.openSite(target, form, page!!, open) }
+    }
+    if (handoff != null) {
+        Notice("Страница открыта в браузере. Сюда она ничего не передаст: вернись и впиши данные в форму.")
+        Action("Я вернулся", onClick = model::cancelSignIn)
+    }
 }
 
 /** На сервере уже есть такой же ключ, введённый с телефона. */

@@ -3,10 +3,13 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Без этого Android 11+ не покажет приложению установленные голоса. -->
+    <!-- Без этого Android 11+ не покажет приложению установленные голоса и браузеры с Custom Tabs. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
     </queries>
 
@@ -28,6 +31,23 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Возврат из браузера после входа. Секретов в ссылке нет, state проверяется. -->
+        <activity
+            android:name=".ReturnActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="auth"
+                    android:path="/return"
+                    android:scheme="aihub" />
             </intent-filter>
         </activity>
     </application>

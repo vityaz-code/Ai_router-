@@ -33,6 +33,8 @@ class TestApp : HubApp() {
     override fun forgetKeys() = Unit
     override fun now() = clock.get()
     override fun elapsed() = clock.get()
+    @Volatile var googleTokens = "http://127.0.0.1:1/token"
+    override val googleTokenUrl get() = googleTokens
 }
 
 fun tokenOf(owner: Owner) = "${owner.id}-token-".padEnd(40, 'x')

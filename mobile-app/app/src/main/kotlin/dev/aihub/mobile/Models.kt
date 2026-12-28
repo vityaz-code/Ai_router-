@@ -25,6 +25,8 @@ import dev.aihub.core.Endpoint
 import dev.aihub.core.FLAW_HUNT
 import dev.aihub.core.Field
 import dev.aihub.core.Form
+import dev.aihub.core.GoogleGrant
+import dev.aihub.core.GoogleSignIn
 import dev.aihub.core.Graded
 import dev.aihub.core.HistoryEntry
 import dev.aihub.core.KeyUnavailable
@@ -35,6 +37,8 @@ import dev.aihub.core.QuarantineEntry
 import dev.aihub.core.School
 import dev.aihub.core.STANDARD
 import dev.aihub.core.SchoolStatus
+import dev.aihub.core.SignInError
+import dev.aihub.core.SignInState
 import dev.aihub.core.SkillTree
 import dev.aihub.core.Step
 import dev.aihub.core.Stored
@@ -56,6 +60,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -78,7 +83,7 @@ abstract class Model(protected val app: HubApp) {
     private var job: Job? = null
 
     /** Отменяет запрос и ждёт, пока он допишет своё. Вызывать из главного потока. */
-    suspend fun stop() {
+    open suspend fun stop() {
         job?.cancelAndJoin()
         busy = null // отменённая до старта корутина сюда сама не дошла бы
     }
@@ -245,6 +250,16 @@ class AccountsModel(app: HubApp) : Model(app) {
         private set
     private val typed = mutableStateMapOf<Pair<Any, String>, String>()
 
+    /** Открыта страница платформы, человек сейчас в браузере. waiting - ответ придёт в приложение сам. */
+    data class Handoff(val target: Any, val form: Form, val waiting: Boolean)
+
+    var handoff by mutableStateOf<Handoff?>(null)
+        private set
+    private var signIn: Job? = null
+    private var returnState: SignInState? = null
+    /** Экран открыт: только тогда введённое можно держать в памяти. */
+    private var shown = false
+
     fun value(target: Any, field: Field) = typed[target to field.name].orEmpty()
     fun type(target: Any, field: Field, value: String) {
         typed[target to field.name] = value
@@ -278,6 +293,7 @@ class AccountsModel(app: HubApp) : Model(app) {
     }
 
     fun load() {
+        shown = true
         if (hasToken) act(null, "Загружаю статусы") { connections = api().connections() }
     }
 
@@ -295,6 +311,80 @@ class AccountsModel(app: HubApp) : Model(app) {
 
     fun test(school: School) = act(school, "Проверяю вход") { update(school, api().test(school)) }
 
+    /** Открывает страницу платформы. Ключ оттуда человек принесёт сам. */
+    fun openSite(target: Any, form: Form, url: String, open: (String) -> Boolean) {
+        cancelSignIn()
+        val opened = open(url)
+        if (opened) handoff = Handoff(target, form, waiting = false)
+        if (busy != null) return // итог идущего запроса важнее
+        active = target
+        error = if (opened) null else NO_BROWSER
+    }
+
+    /** Вход Google: ждёт ответа браузера до 10 минут, меняет код на refresh token и отдаёт его серверу. */
+    fun signInWithGoogle(target: Any, form: Form, open: (String) -> Boolean) {
+        if (busy != null || app.wiping) return
+        cancelSignIn()
+        active = target
+        error = null
+        val input = values(target, form)
+        val waiting = Handoff(target, form, waiting = true)
+        handoff = waiting
+        signIn = app.scope.launch {
+            try {
+                withContext(Dispatchers.IO) { GoogleSignIn(form, input, app::elapsed, app.googleTokenUrl) }.use { google ->
+                    returnState = google.state
+                    if (!open(google.page.toString())) throw SignInError(NO_BROWSER)
+                    val code = google.awaitCode()
+                    handoff = null
+                    while (busy != null) delay(100) // обновление статусов не должно съесть вход
+                    act(target, "Завершаю вход") { finish(target, form, google.exchange(code)) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                active = target
+                error = describe(e)
+            } finally {
+                if (handoff === waiting) handoff = null
+            }
+        }
+    }
+
+    private suspend fun finish(target: Any, form: Form, grant: GoogleGrant) {
+        try {
+            val body = form.body(grant.values)
+            if (target is Provider) update(target, api().save(target, body)) else update(target as School, api().save(target, body))
+            clear(target, form)
+        } catch (e: IOException) {
+            // Google уже выдал токен, второй раз входить незачем. Если экран закрыт, секрет не остаётся.
+            withContext(Dispatchers.Main) { if (shown) form.fields.forEach { typed[target to it.name] = grant.values[it.name].orEmpty() } }
+            throw e
+        }
+    }
+
+    /** Ссылка возврата. Чужая, просроченная или использованная не делает ничего. */
+    fun returned(uri: String?): Boolean {
+        val known = returnState?.accepts(uri) == true
+        if (known) returnState = null
+        return known
+    }
+
+    /** "Я вернулся", "Отмена" или уход с экрана. */
+    fun cancelSignIn() {
+        signIn?.cancel()
+        signIn = null
+        returnState = null
+        handoff = null
+    }
+
+    override suspend fun stop() {
+        val running = signIn
+        cancelSignIn()
+        running?.join()
+        super.stop()
+    }
+
     private fun clear(target: Any, form: Form) = form.fields.forEach { typed.remove(target to it.name) }
 
     private fun update(provider: Provider, status: ProviderStatus) {
@@ -307,6 +397,7 @@ class AccountsModel(app: HubApp) : Model(app) {
 
     /** Экран закрыт: недописанные секреты не остаются в памяти. */
     fun forgetInput() {
+        shown = false
         typed.clear()
         typedToken = ""
         error = null
@@ -314,13 +405,19 @@ class AccountsModel(app: HubApp) : Model(app) {
 
     fun removeToken() {
         app.storage.setToken(Admin, null)
+        cancelSignIn()
         forget()
+        shown = true // экран остаётся открытым
     }
 
     fun forget() {
         forgetInput()
         hasToken = false
         connections = null
+    }
+
+    private companion object {
+        const val NO_BROWSER = "На телефоне нет браузера. Открой сайт на другом устройстве и впиши данные вручную."
     }
 }
 

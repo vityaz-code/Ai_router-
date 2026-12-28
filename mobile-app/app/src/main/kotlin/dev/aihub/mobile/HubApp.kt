@@ -10,6 +10,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import dev.aihub.core.GoogleSignIn
 import dev.aihub.core.Owner
 import dev.aihub.core.Storage
 import java.io.File
@@ -45,6 +46,9 @@ open class HubApp : Application() {
     open fun now(): Long = System.currentTimeMillis()
     /** Для отсчётов: перевод часов на него не действует. */
     open fun elapsed(): Long = SystemClock.elapsedRealtime()
+
+    /** Подменяется в тестах. */
+    open val googleTokenUrl get() = GoogleSignIn.TOKEN_URL
 
     override fun onCreate() {
         super.onCreate()

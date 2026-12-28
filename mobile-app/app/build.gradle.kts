@@ -17,8 +17,8 @@ android {
         applicationId = "dev.aihub.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.9.0"
+        versionCode = 10
+        versionName = "0.10.0"
     }
 
     signingConfigs {
@@ -69,6 +69,7 @@ dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.material3)
     implementation(libs.activity.compose)
+    implementation(libs.browser)
     implementation(libs.work.runtime)
     implementation(libs.kotlinx.coroutines.android)
 

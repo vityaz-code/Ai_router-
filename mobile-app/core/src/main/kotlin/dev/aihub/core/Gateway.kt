@@ -48,7 +48,7 @@ class ApiException(val status: Int, val detail: String, val retryAfter: Int? = n
 
 /** Понятный текст для любой ошибки запроса. Адреса и заголовки в него не попадают. */
 fun describe(error: Throwable): String = when (error) {
-    is ApiException, is InsecureEndpoint, is IncompleteAnswer, is KeyUnavailable -> error.message!!
+    is ApiException, is SignInError, is InsecureEndpoint, is IncompleteAnswer, is KeyUnavailable -> error.message!!
     is SocketTimeoutException -> "Gateway не ответил вовремя"
     is IOException -> "Нет связи с gateway. Проверь VPN и адрес."
     is IllegalArgumentException -> error.message ?: "Неверные данные"

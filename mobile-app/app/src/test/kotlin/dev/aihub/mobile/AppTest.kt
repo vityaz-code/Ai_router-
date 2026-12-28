@@ -1,5 +1,9 @@
 package dev.aihub.mobile
 
+import android.content.ComponentName
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.Uri
 import android.view.WindowManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
@@ -26,6 +30,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
@@ -44,9 +49,11 @@ import dev.aihub.core.Provider
 import dev.aihub.core.School
 import dev.aihub.core.Token
 import java.io.File
+import java.net.URI
 import java.security.ProviderException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -58,7 +65,9 @@ import org.junit.rules.RuleChain
 import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import org.junit.runners.model.Statement
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** Настоящий экран приложения поверх подменного gateway. */
@@ -683,6 +692,182 @@ class AppTest {
         wait("login rejected")
         screen.onNodeWithText("Почта (IMAP)").performScrollTo()
         shot("accounts-school")
+    }
+
+    private val browser = "com.example.browser"
+
+    /** На телефоне появляется браузер, с Custom Tabs или без. */
+    private fun installBrowser(tabs: Boolean) {
+        val packages = shadowOf(app.packageManager)
+        fun filter(action: String, scheme: String? = null) = IntentFilter(action).apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            scheme?.let(::addDataScheme)
+        }
+        val page = ComponentName(browser, "$browser.Main")
+        packages.addActivityIfNotPresent(page)
+        for (scheme in listOf("http", "https")) packages.addIntentFilterForActivity(page, filter(Intent.ACTION_VIEW, scheme))
+        if (tabs) {
+            val service = ComponentName(browser, "$browser.Tabs")
+            packages.addServiceIfNotPresent(service)
+            packages.addIntentFilterForService(service, filter("android.support.customtabs.action.CustomTabsService"))
+        }
+    }
+
+    private fun opened(): Intent {
+        var intent: Intent? = null
+        until { shadowOf(app).nextStartedActivity?.let { intent = it } != null || intent != null }
+        return intent!!
+    }
+
+    @Test
+    fun `claude and openai open the key page and expect a paste`() {
+        installBrowser(tabs = true)
+        openAccounts()
+        screen.onAllNodesWithText("Браузер и вставка ключа").assertCountEquals(3)
+        screen.onNodeWithText("Войти на OpenAI Platform").performScrollTo()
+        shot("signin-providers")
+        click("Войти в Claude Console")
+        val intent = opened()
+        assertEquals("https://platform.claude.com/keys/api-keys", intent.dataString)
+        assertEquals(browser, intent.`package`)
+        assertTrue(intent.hasExtra("android.support.customtabs.extra.SESSION")) // признак Custom Tab
+        wait("Сюда она ничего не передаст")
+        screen.onNodeWithText("Я вернулся").performScrollTo()
+        shot("signin-paste")
+        // Ручной ввод доступен и во время перехода, и после него
+        screen.onAllNodes(hasText("API-ключ") and hasSetTextAction()).onFirst().performTextInput("sk-ant-from-the-phone")
+        click("Я вернулся")
+        assertNull(app.accounts.handoff)
+        click("Сохранить")
+        wait("С телефона …hone")
+        click("Войти на OpenAI Platform")
+        assertEquals("https://platform.openai.com/api-keys", opened().dataString)
+    }
+
+    @Test
+    fun `without custom tabs the page opens in the browser, without a browser input stays manual`() {
+        openAccounts()
+        shadowOf(app).checkActivities(true)
+        click("Войти в Claude Console")
+        wait("На телефоне нет браузера")
+        assertNull(app.accounts.handoff)
+        screen.onAllNodes(hasText("API-ключ") and hasSetTextAction()).onFirst().assertIsEnabled()
+        installBrowser(tabs = false)
+        click("Войти в Claude Console")
+        val intent = opened()
+        assertEquals(Intent.ACTION_VIEW, intent.action)
+        assertNull(intent.`package`)
+        assertFalse(intent.hasExtra("android.support.customtabs.extra.SESSION"))
+    }
+
+    private fun googleClient() {
+        installBrowser(tabs = true)
+        app.googleTokens = "${gateway.url}/token"
+        openAccounts()
+        click("Школа")
+        wait("Вход с возвратом (OAuth, PKCE)")
+        screen.runOnUiThread {
+            app.accounts.type(School.CLASSROOM, Form.CLASSROOM.fields[0], "1-a.apps.googleusercontent.com")
+            app.accounts.type(School.CLASSROOM, Form.CLASSROOM.fields[1], "CLIENT-SECRET")
+        }
+        click("Войти через Google")
+        requests()
+    }
+
+    private val granted = """{"refresh_token":"REFRESH-SECRET","scope":"https://www.googleapis.com/auth/classroom.courses.readonly
+        https://www.googleapis.com/auth/classroom.coursework.me.readonly"}""".replace(Regex("\\s+"), " ")
+
+    private fun answerGoogle(page: Uri, query: String = "code=CODE") = thread {
+        val url = "${page.getQueryParameter("redirect_uri")}/?state=${page.getQueryParameter("state")}&$query"
+        URI(url).toURL().readText()
+    }
+
+    @Test
+    fun `google sign in returns to the app and reaches only the school router`() {
+        gateway.replies["POST /token"] = granted
+        gateway.replies["POST /v1/admin/study/classroom"] = """{"configured":true,"status":"unchecked","source":"app","hint":"…CRET"}"""
+        googleClient()
+        val page = opened().data!!
+        assertEquals("accounts.google.com", page.host)
+        assertFalse("SECRET" in page.toString())
+        wait("Жду ответа Google")
+        screen.onNodeWithText("Отменить вход").performScrollTo()
+        shot("signin-google")
+        screen.activityRule.scenario.recreate() // поворот, пока открыт браузер
+        wait("Жду ответа Google")
+        answerGoogle(page).join()
+        wait("С телефона, …CRET")
+        assertNull(app.accounts.handoff)
+        val sent = requests()
+        assertEquals(listOf("/token", "/v1/admin/study/classroom"), sent.filter { it.method == "POST" }.map { it.target })
+        assertNull(sent.first { it.target == "/token" }.headers["Authorization"]) // ADMIN_TOKEN в Google не уходит
+        assertTrue("REFRESH-SECRET" in sent.last().body!!.utf8())
+        assertTrue(Form.CLASSROOM.fields.all { app.accounts.value(School.CLASSROOM, it) == "" })
+        assertFalse(File(app.filesDir, "hub").walk().filter { it.isFile }.any { "SECRET" in it.readText(Charsets.ISO_8859_1) })
+
+        // Ссылка возврата: своя срабатывает один раз, чужая - никогда
+        val state = page.getQueryParameter("state")
+        fun follow(uri: String): Intent? {
+            Robolectric.buildActivity(ReturnActivity::class.java, Intent(Intent.ACTION_VIEW, uri.toUri())).create().use {
+                assertTrue(it.get().isFinishing)
+                return shadowOf(it.get()).nextStartedActivity
+            }
+        }
+        assertNull(follow("aihub://auth/return?state=foreign"))
+        assertEquals(MainActivity::class.java.name, follow("aihub://auth/return?state=$state")!!.component!!.className)
+        assertNull(follow("aihub://auth/return?state=$state"))
+        assertEquals(ReturnActivity::class.java.name, app.packageManager.resolveActivity(Intent(Intent.ACTION_VIEW, "aihub://auth/return?state=x".toUri()), 0)!!.activityInfo.name)
+    }
+
+    @Test
+    fun `refused or cancelled google sign in leaves manual input`() {
+        googleClient()
+        answerGoogle(opened().data!!, "error=access_denied")
+        wait("Доступ в Google не разрешён.")
+        click("Войти через Google")
+        val page = opened().data!!
+        click("Отменить вход")
+        until { app.accounts.handoff == null }
+        assertFalse(app.accounts.returned("aihub://auth/return?state=${page.getQueryParameter("state")}"))
+        assertEquals("CLIENT-SECRET", app.accounts.value(School.CLASSROOM, Form.CLASSROOM.fields[1])) // можно повторить
+        screen.runOnUiThread { app.accounts.type(School.CLASSROOM, Form.CLASSROOM.fields[2], "pasted") }
+        until { app.accounts.complete(School.CLASSROOM, Form.CLASSROOM) }
+        assertTrue(requests().none { it.method == "POST" })
+
+        click("Войти через Google")
+        wait("Жду ответа Google")
+        click("Study") // уход с экрана прерывает вход и стирает введённое
+        until { app.accounts.handoff == null }
+        assertEquals("", app.accounts.value(School.CLASSROOM, Form.CLASSROOM.fields[1]))
+    }
+
+    @Test
+    fun `token that did not reach the server can be sent again`() {
+        gateway.replies["POST /token"] = granted
+        googleClient()
+        answerGoogle(opened().data!!)
+        wait("Ошибка 404")
+        assertEquals("REFRESH-SECRET", app.accounts.value(School.CLASSROOM, Form.CLASSROOM.fields[2]))
+        click("Study")
+        until { app.accounts.value(School.CLASSROOM, Form.CLASSROOM.fields[2]) == "" }
+    }
+
+    @Test
+    fun `pronote opens the typed school address only over https`() {
+        installBrowser(tabs = true)
+        openAccounts()
+        click("Школа")
+        wait("Вход выполняет сервер")
+        val url = Form.PRONOTE_PASSWORD.fields[0]
+        screen.onNodeWithText("Открыть PRONOTE в браузере").assertIsNotEnabled()
+        screen.runOnUiThread { app.accounts.type(School.PRONOTE, url, "http://school.example/eleve.html") }
+        screen.onNodeWithText("Открыть PRONOTE в браузере").assertIsNotEnabled()
+        screen.runOnUiThread { app.accounts.type(School.PRONOTE, url, "https://school.example/eleve.html") }
+        screen.onNodeWithText("Открыть PRONOTE в браузере").performScrollTo()
+        shot("signin-school")
+        click("Открыть PRONOTE в браузере")
+        assertEquals("https://school.example/eleve.html", opened().dataString)
     }
 
     @Test

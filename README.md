@@ -80,6 +80,8 @@ read -rs KEY && printf '{"api_key":"%s"}' "$KEY" | admin providers/openai -d @-
 admin providers/openai/test -X POST
 ```
 
+Вход на сайте платформы есть только в приложении: Google возвращает refresh token сам (OAuth, PKCE), для Claude, OpenAI, Gemini и Gmail браузер открывает страницу, где ключ или пароль создают и копируют, а в PRONOTE входит сервер. На сервере для этого нет отдельных эндпоинтов: код OAuth он не видит и получает готовые данные через те же запросы. Способы и ограничения каждой платформы, в том числе 7 дней у Google в статусе Testing: [mobile-app/README.md](mobile-app/README.md#вход-на-сайте-платформы).
+
 - Ответ содержит `configured`, `status`, `updated_at` и маску (`…9f3a`, `v…@gmail.com`). Самих секретов в нём нет, в тексте ошибок и в логах тоже.
 - Статусы: `ok`, `unchecked` (ещё не проверяли), `auth_error`, `rate_limit`, `unavailable`, `invalid_response`, `not_configured`, `router_unavailable`.
 - Ключ из приложения получают все три отдела, и он идёт раньше аккаунтов из `.env`, в том числе раньше `CODING_*`, `STUDY_*` и `DAILY_*`. У провайдера один такой ключ, у Gemini ещё и один OAuth; новый заменяет прежний. Аккаунты из `.env` остаются запасными.
@@ -88,7 +90,7 @@ admin providers/openai/test -X POST
 - Хранятся они в `/state/connections.json` с правами 600, в volume своего отдела, без шифрования, как и `.env`: ключ шифрования всё равно лежал бы рядом. Резервные копии volumes `*_state` береги так же, как `.env`.
 - Удалить введённое из приложения: `docker compose exec router-study rm /state/connections.json` и `docker compose restart router-study`. Ключи провайдеров лежат ещё в `router-coding` и `router-daily`.
 
-**Подписки.** OAuth-токены Claude Free/Pro/Max использовать в роутере нельзя: [правила Anthropic](https://code.claude.com/docs/en/legal-and-compliance) отводят их только для Claude Code и собственных приложений. Подписку можно использовать иначе: планы Max, Ultra и Team включают [ежемесячные кредиты на API](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers), они привязываются к организации в Console, ключ которой и нужен здесь. Вход ChatGPT для OpenAI тоже не поддерживается: публичный API принимает ключи.
+**Подписки.** OAuth-токены Claude Free/Pro/Max использовать в роутере нельзя: [правила Anthropic](https://code.claude.com/docs/en/legal-and-compliance) отводят их только для Claude Code и собственных приложений. Подписку можно использовать иначе: планы Max, Ultra и Team включают [ежемесячные кредиты на API](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers), они привязываются к организации в Console, ключ которой и нужен здесь. Вход ChatGPT для OpenAI тоже не поддерживается: публичный API принимает ключи, и [оплачивается он отдельно](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform) от подписки.
 
 ## Роли
 

@@ -75,7 +75,7 @@ docker compose run --rm --no-deps router-study python -m pronotepy.create_login
 
 Для родительского аккаунта задай `STUDY_PRONOTE_ACCOUNT=parent` и `STUDY_PRONOTE_CHILD`.
 
-**Google Classroom.**
+**Google Classroom.** Проще войти из приложения: «Подключения» → «Школа» → «Войти через Google», client нужен типа Desktop app ([как](../../mobile-app/README.md#вход-на-сайте-платформы)). Вручную, для `.env`:
 
 1. В [Google Cloud Console](https://console.cloud.google.com/) создай проект, включи Classroom API и заведи OAuth client типа Web application с redirect URI `https://developers.google.com/oauthplayground`.
 2. В [OAuth Playground](https://developers.google.com/oauthplayground) в настройках включи «Use your own OAuth credentials», впиши оба scope и войди аккаунтом ученика:
