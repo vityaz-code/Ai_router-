@@ -55,6 +55,10 @@ import dev.aihub.mobile.ui.HapticLensTabs
 import dev.aihub.mobile.ui.HubTheme
 import dev.aihub.mobile.ui.Input
 import dev.aihub.mobile.ui.LensItem
+import dev.aihub.mobile.ui.meniscus
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Size
 import dev.aihub.mobile.ui.Page
 import dev.aihub.mobile.ui.LocalTopInset
 import dev.aihub.mobile.ui.LayeredButton
@@ -442,8 +446,8 @@ class TactileTest {
     }
 
     @Test
-    fun `glass merges into the button under the finger`() {
-        layered(Effects(motion = true, depth = true))
+    fun `keycap merges into the button under the finger`() {
+        layered(Effects(motion = true, depth = true, merge = true))
         settings.assertHeightIsAtLeast(48.dp).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button))
         assertTrue(slice("layers-rest").toSet().size > 5) // стекло, просвет и пластина различимы
         settings.performTouchInput { down(center) }
@@ -470,7 +474,7 @@ class TactileTest {
             view = LocalView.current
             HubTheme(effects) { Surface(Modifier.fillMaxSize()) { Box(Modifier.padding(20.dp)) { LayeredButton("Настройки", description = "Настройки: Claude") { opened++ } } } }
         }
-        for (mode in listOf(Effects(), Effects(motion = true))) { // «Удалить анимации» и мало памяти
+        for (mode in listOf(Effects(), Effects(motion = true), Effects(motion = true, depth = true))) { // «Удалить анимации», мало памяти, старый Android
             effects = mode
             screen.waitForIdle()
             assertEquals(setOf(HubColors.surfaceContainerHigh.toArgb()), slice("layers-plain").toSet())
@@ -482,7 +486,40 @@ class TactileTest {
             screen.mainClock.autoAdvance = true
             screen.waitForIdle()
         }
-        assertEquals(2, opened)
+        assertEquals(3, opened)
+    }
+
+    @Test
+    fun `colour spreads from the finger like a drop between two glasses`() {
+        layered(Effects(motion = true, depth = true, merge = true))
+        val at = settings.fetchSemanticsNode().boundsInRoot
+        screen.mainClock.autoAdvance = false
+        settings.performTouchInput { down(Offset(width * 0.2f, centerY)) }
+        screen.mainClock.advanceTimeBy(96)
+        val file = File("build/screenshots/layers-drop.png")
+        screen.onRoot().captureRoboImage(file)
+        val picture = BitmapFactory.decodeFile(file.path)
+        fun wet(y: Float) = (at.left.toInt() until at.right.toInt()).filter { picture.getPixel(it, y.toInt()) == HubColors.primaryContainer.toArgb() }
+        val edge = wet(at.top + 5)
+        val near = wet(at.top + at.height * 0.2f)
+        assertTrue("$edge", edge.isNotEmpty() && edge.max() < at.right - 12) // ещё не дошла до дальнего края
+        assertTrue("${edge.max()} ${near.max()}", edge.max() > near.max() + 4) // по краю бежит впереди середины
+        settings.performTouchInput { cancel() }
+        screen.mainClock.autoAdvance = true
+        screen.waitForIdle()
+        assertEquals(0, opened)
+    }
+
+    @Test
+    fun `drop covers the whole button wherever it starts`() {
+        val size = Size(200f, 52f)
+        for (x in listOf(0f, 60f, 200f)) {
+            val drop = Path().also { meniscus(it, x, size, 1f) }
+            for (corner in listOf(Offset(1f, 26f), Offset(199f, 26f), Offset(1f, 1f), Offset(199f, 51f))) {
+                val dot = Path().apply { addRect(Rect(corner, 0.4f)) }
+                assertFalse("$x $corner", Path.combine(PathOperation.Intersect, drop, dot).isEmpty)
+            }
+        }
     }
 
     // --- верх страницы ---

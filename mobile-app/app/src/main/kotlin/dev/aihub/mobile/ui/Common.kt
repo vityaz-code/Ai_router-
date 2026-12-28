@@ -37,7 +37,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -227,17 +226,8 @@ fun Primary(text: String, enabled: Boolean = true, wide: Boolean = true, descrip
 
 /** description - для TalkBack, если рядом несколько кнопок с одинаковой подписью. */
 @Composable
-fun Secondary(text: String, enabled: Boolean = true, description: String? = null, onClick: () -> Unit) {
-    val source = remember { MutableInteractionSource() }
-    OutlinedButton(
-        onClick, Modifier.heightIn(min = 52.dp).press(source).semantics { description?.let { contentDescription = it } }, enabled, CircleShape,
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-        border = BorderStroke(1.dp, if (enabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant),
-        interactionSource = source,
-    ) {
-        Text(text, maxLines = 1)
-    }
-}
+fun Secondary(text: String, enabled: Boolean = true, description: String? = null, onClick: () -> Unit) =
+    LayeredButton(text, enabled = enabled, description = description, onClick = onClick)
 
 /** Второстепенное действие: текст цветом акцента, выровненный по краю страницы. */
 @Composable

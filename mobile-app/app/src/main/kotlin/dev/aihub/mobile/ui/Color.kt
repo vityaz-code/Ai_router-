@@ -37,8 +37,8 @@ val LinkText = Color(0xFF719DCC)
 internal val PillTop = Color(0xFF527497)
 internal val PillBottom = Color(0xFF3F5D7A)
 
-/** Двухслойная кнопка: пластина под стеклом и кромка стекла. */
-internal val PlateRest = Color(0xFF33516F)
+/** Кнопка-клавиша: углубление под колпачком и кромка колпачка. */
+internal val Cavity = Color(0xFF0A111A)
 internal val GlassEdge = Color(0xFF4F6B88)
 
 /** Самые светлые точки фона. Дальше они растворяются в Base. */

@@ -14,10 +14,11 @@ import dev.aihub.mobile.ui.HubType
 import dev.aihub.mobile.ui.CARD_ALPHA
 import dev.aihub.mobile.ui.LinkText
 import dev.aihub.mobile.ui.Mono
-import dev.aihub.mobile.ui.OVERLAY_ALPHA
+import dev.aihub.mobile.ui.CAP_ALPHA
+import dev.aihub.mobile.ui.Cavity
 import dev.aihub.mobile.ui.PillBottom
 import dev.aihub.mobile.ui.PillTop
-import dev.aihub.mobile.ui.PlateRest
+import dev.aihub.mobile.ui.Slate
 import dev.aihub.mobile.ui.SHEEN
 import dev.aihub.mobile.ui.Signals
 import dev.aihub.mobile.ui.WashSide
@@ -55,7 +56,7 @@ class ThemeTest {
                 }
             }
         }
-        for (under in listOf(PlateRest, surfaceContainer)) check("glass over button", onSurface, SHEEN.copy(alpha = 0.2f).compositeOver(surfaceContainer.copy(alpha = OVERLAY_ALPHA).compositeOver(under)))
+        for (under in listOf(Cavity, Slate)) check("keycap", onSurface, SHEEN.copy(alpha = 0.2f).compositeOver(surfaceContainer.copy(alpha = CAP_ALPHA).compositeOver(under)))
         for (fill in listOf(primaryContainer, PillTop, PillBottom)) check("button and lens", onPrimaryContainer, fill)
         check("button on page", primaryContainer, background, 3f)
         check("switch", onPrimary, primary, 3f)
@@ -103,11 +104,12 @@ class ThemeTest {
 
     @Test
     fun `glass needs a capable device`() {
-        assertEquals(Effects(motion = true, depth = true, blur = true, refraction = true), Effects.of(flagship))
-        assertEquals(Effects(motion = true, depth = true, blur = true), Effects.of(flagship.copy(sdk = 31)))
-        val plain = Effects(motion = true, depth = true) // объём остаётся
+        assertEquals(Effects(motion = true, depth = true, merge = true, blur = true, refraction = true), Effects.of(flagship))
+        assertEquals(Effects(motion = true, depth = true, merge = true, blur = true), Effects.of(flagship.copy(sdk = 31)))
+        assertEquals(Effects(motion = true, depth = true), Effects.of(flagship.copy(sdk = 30))) // объём остаётся
+        val plain = Effects(motion = true, depth = true, merge = true)
         for (weak in listOf(
-            flagship.copy(sdk = 30), flagship.copy(hardwareCanvas = false),
+            flagship.copy(hardwareCanvas = false),
             flagship.copy(softwareGpu = true), flagship.copy(powerSave = true),
         )) assertEquals("$weak", plain, Effects.of(weak))
         assertEquals(Effects(motion = true), Effects.of(flagship.copy(lowRam = true)))
