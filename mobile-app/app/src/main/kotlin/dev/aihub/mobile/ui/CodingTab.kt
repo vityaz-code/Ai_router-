@@ -38,7 +38,7 @@ fun CodingTab(model: CodingModel) {
         if (model.projects?.isNotEmpty() == true) TaskForm(model)
         model.result?.let { Result(it) }
         if (model.diaries.isNotEmpty()) Section("Дневники задач") {
-            model.diaries.take(30).forEach { id -> Action(id) { model.openDiary(id) } }
+            model.diaries.take(30).forEach { id -> Action(id, enabled = model.busy == null) { model.openDiary(id) } }
         }
         History(model.history, "coding-history.md", model::export)
     }

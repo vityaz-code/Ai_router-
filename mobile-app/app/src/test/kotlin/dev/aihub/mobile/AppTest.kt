@@ -99,7 +99,11 @@ class AppTest {
         screen.waitForIdle() // выполняет то, что ждёт в главном потоке
         done()
     }
-    private fun click(text: String) = screen.onAllNodesWithText(text).onFirst().performSemanticsAction(SemanticsActions.OnClick)
+    /** Кнопки появляются и включаются по мере ответов сервера, поэтому нажатие их ждёт. */
+    private fun click(text: String) {
+        until { screen.onAllNodesWithText(text).fetchSemanticsNodes().firstOrNull()?.config?.contains(SemanticsProperties.Disabled) == false }
+        screen.onAllNodesWithText(text).onFirst().performSemanticsAction(SemanticsActions.OnClick)
+    }
     private fun type(field: String, text: String) =
         screen.onNode(hasText(field) and hasSetTextAction()).performTextInput(text)
     private fun shot(name: String) = screen.onRoot().captureRoboImage("build/screenshots/$name.png")
@@ -157,6 +161,7 @@ class AppTest {
     @Test
     fun `lost connection points to the diary`() {
         wait("Новая задача")
+        until { app.coding.busy == null }
         gateway.server.close()
         type("Цель задачи", "Добавить кэш")
         click("Запустить")
@@ -330,8 +335,9 @@ class AppTest {
     @Test
     fun `wipe waits for running work and nothing comes back`() {
         val hold = CountDownLatch(1)
-        gateway.hold = hold
         wait("Новая задача")
+        until { app.coding.busy == null }
+        gateway.hold = hold
         screen.runOnUiThread {
             app.coding.project = "ai-hub"
             app.coding.instructions = "Задача"
