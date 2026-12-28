@@ -52,6 +52,8 @@
 | `GET /v1/study/languages` | языки, конструкции, повторения, телеметрия, под-лимит |
 | `POST /v1/study/languages/{step,hint,answer}` | занятие языком: `{"language", "item"?, "format"?}`, дальше `{"language", "item", "step_id"}` и `"answer"` |
 | `GET /v1/study/languages/diaries/<язык>/<конструкция>` | дневник конструкции |
+| `GET /v1/study/languages/feed/<язык>` | лента: объяснения и видео по порядку, что объяснить дальше, статус TikTok. Модели не вызывает |
+| `POST /v1/study/languages/feed/animation` | сделать объяснение: `{"language", "item"?}` |
 | `GET /v1/study/diaries/<предмет>/<понятие>` | дневник в Markdown |
 
 ```bash
@@ -239,6 +241,21 @@ study grades -d '{"id":"ИЗ_ОТВЕТА","feedback":"Raisonnement incomplet, e
 **Нормы.** Gemini сверяет употребление и регистр. Если он недоступен или норму не подтвердил, ответ получает `[UNVERIFIED]`, карточки ошибок из него не создаются. Списки конструкций составлены вручную и с частотными словарями не сверены.
 
 **Под-лимит.** `study.sublimits.languages` в `config/quotas.yaml`: не больше 40% доли study (140 000 токенов в день). Когда он исчерпан, языки отвечают 429, а школа работает.
+
+### Лента
+
+`router/language_feed.py` смешивает карточки двух типов. Общие поля: `language`, `level` (CEFR), `level_source`, `verification`, `created_at`, `expires_at`, `ttl_seconds`.
+
+- `animation_spec` - основа ленты: 3-8 кадров `{motion, text, highlight, caption, ms}`, `motion` - `appear`, `build` или `highlight`. Пишет модель роли `study_explain` (первым Claude, при сбое следующий в цепочке, имя в `provider`), проверяет Gemini, рисует телефон. Создаётся только по запросу и входит в под-лимит языков. С ошибками (`disputed`) не сохраняется, без проверки получает `[UNVERIFIED]`. Живёт 14 дней.
+- `tiktok_educational` - ссылка на видео: `query`, `source_url`, `author`. Всегда `[UNVERIFIED]`: содержание никто не смотрел. `level_source: author` - уровень назвал автор, `query` - это только уровень поиска.
+
+**Порядок.** Объяснения: срок повторения, ошибки, новое, начатое (для `fr` и `en` ошибки раньше срока, как в занятиях); закрытое по i+1 не показывается. Видео: сначала названного уровня, потом без уровня, потом соседнего, дальше отбрасываются. Одно видео после каждых двух объяснений и не больше одного в конце. Просмотр ничего не меняет в повторениях.
+
+**Поиск TikTok** (`router/video_search.py`) по умолчанию выключен: `tiktok.provider: none` в `config/study_feed.yaml`. `research_api` - официальный [TikTok Research API](https://developers.tiktok.com/products/research-api): ключи `STUDY_TIKTOK_CLIENT_KEY` и `STUDY_TIKTOK_CLIENT_SECRET` в `.env`, входа пользователя и cookies нет. TikTok даёт к нему доступ только одобренным некоммерческим исследователям, поэтому личному проекту он, скорее всего, недоступен. Другой источник подключается классом с методом `search`.
+
+Результат, даже пустой, хранится 24 часа, за сутки не больше 10 поисков, после ошибки пауза час. Во всех этих случаях лента отвечает 200 с объяснениями, причина в `tiktok.status`: `ok`, `empty`, `disabled`, `rate_limited`, `auth_error`, `unavailable`, `invalid_response`.
+
+Поиск стоит в `router-study`, а не в gateway: gateway соединён с сетями всех отделов, и ключам отдела с выходом в интернет там не место.
 
 ## Мосты и графы
 

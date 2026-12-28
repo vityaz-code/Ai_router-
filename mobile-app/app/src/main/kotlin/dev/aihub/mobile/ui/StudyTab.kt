@@ -32,6 +32,7 @@ import dev.aihub.core.duration
 import dev.aihub.core.label
 import dev.aihub.core.percent
 import dev.aihub.core.toMarkdown
+import dev.aihub.mobile.FeedModel
 import dev.aihub.mobile.LanguageModel
 import dev.aihub.mobile.StudyModel
 import dev.aihub.mobile.hubApp
@@ -42,16 +43,24 @@ private const val BOSS = "boss"
 private val ACTIVITIES = listOf(STANDARD to "Шаг", FLAW_HUNT to "Найти ошибку", RAID to "Рейд", BOSS to "Контрольная")
 
 @Composable
-fun StudyTab(model: StudyModel, languages: LanguageModel) {
+fun StudyTab(model: StudyModel, languages: LanguageModel, feed: FeedModel) {
     var foreign by rememberSaveable { mutableStateOf(false) }
     (if (foreign) languages.diary else model.diary)?.let { diary ->
         DiaryPage(diary, if (foreign) languages else model, { if (foreign) languages.diary = null else model.diary = null })
         return
     }
+    feed.language?.takeIf { foreign }?.let { id ->
+        FeedScreen(feed, languages.overview?.languages?.find { it.id == id }?.name ?: id) { item ->
+            feed.close()
+            languages.choose(id)
+            languages.nextStep(item)
+        }
+        return
+    }
     val level = model.level.takeIf { it.isNotEmpty() }?.let { "Программа Франции, $it" }
     Page("Study", if (foreign) "Отдельно от школы, со своим лимитом" else level) {
         HapticLensTabs(TRACKS, foreign, Modifier.fillMaxWidth(), fill = true) { foreign = it }
-        if (foreign) LanguagesView(languages) else School(model)
+        if (foreign) LanguagesView(languages, feed::open) else School(model)
     }
 }
 

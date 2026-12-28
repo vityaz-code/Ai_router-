@@ -229,6 +229,18 @@ class ContractTest {
             assertTrue("Texto" in languages.diary(language.id, item)!!)
         }
         assertTrue(languages.overview().quota.used > 0)
+
+        val feeds = FeedApi(endpoint, tokens.getValue(Department.STUDY))
+        val empty = feeds.feed("es")
+        assertEquals("A1" to "disabled", empty.level to empty.tiktok.status) // TikTok по умолчанию выключен
+        assertTrue(empty.items.isEmpty())
+        val made = feeds.animate("es", empty.next.item)
+        assertEquals("animation" to "verified", made.status to made.verification)
+        val card = feeds.feed("es").visible(0).single()
+        assertEquals(made.card!!.id, card.id)
+        assertEquals(listOf("appear", "build", "highlight"), card.animation!!.frames.map { it.motion })
+        assertTrue(card.ttlSeconds > 0)
+        assertEquals(403, status { FeedApi(endpoint, tokens.getValue(Department.DAILY)).feed("es") })
         assertEquals(403, status { LanguageApi(endpoint, tokens.getValue(Department.CODING)).overview() })
     }
 

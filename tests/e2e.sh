@@ -163,6 +163,11 @@ check "ответ по-испански: [UNVERIFIED]" '"status":"graded".*"veri
   "$(study study languages/answer -d "{\"language\":\"es\",\"item\":\"$ITEM\",\"step_id\":\"$STEP\",\"answer\":\"Quiero\",\"latency_ms\":1000}")"
 check "дневник и повторения языка отдельно" "^lang_es/$ITEM.md lang_es.json$" \
   "$(dc exec -T router-study sh -c 'cd /data/diaries && echo $(ls lang_es/*.md) $(ls ../srs)')"
+check "daily в ленту языков: 403" 'HTTP/1.1 403' "$(study daily languages/feed/es)"
+mock '{"modes": {"gemini": "500"}, "answer": "<frames>\nbuild | Quiero agua | agua | a\nbuild | Quiero té | té | b\nbuild | Quiero pan | pan | c\n</frames>"}'
+check "объяснение без Gemini: [UNVERIFIED]" '"status":"animation".*"verification":"\[UNVERIFIED\]"' \
+  "$(study study languages/feed/animation -d '{"language":"es"}')"
+check "лента: объяснение есть, TikTok выключен" '"type":"animation_spec".*"tiktok":\{"status":"disabled"' "$(study study languages/feed/es)"
 if [ "$BEFORE" = "$(dc exec -T router-study sh -c "$SCHOOL")" ]; then
   echo "ok    язык не изменил школьные данные"; else echo "FAIL  язык изменил школьные данные"; FAILED=1; fi
 check "расход языка учтён в под-лимите" '"quota":\{"limit":140000,"used":[1-9]' "$(study study languages)"

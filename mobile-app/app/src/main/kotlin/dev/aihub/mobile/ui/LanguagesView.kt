@@ -29,7 +29,7 @@ private val VIEWS = listOf("learn" to "Занятие", "items" to "Констр
 private val KINDS = mapOf("new" to "Новое", "due" to "Повторение по сроку", "error" to "Возвращаем твою ошибку")
 
 @Composable
-fun LanguagesView(model: LanguageModel) {
+fun LanguagesView(model: LanguageModel, onFeed: (String) -> Unit) {
     LaunchedEffect(Unit) { if (model.overview == null) model.refresh() }
     CountActiveTime(model.timer)
     var view by remember { mutableStateOf("learn") }
@@ -40,7 +40,7 @@ fun LanguagesView(model: LanguageModel) {
     when (view) {
         "learn" -> {
             model.step?.let { CurrentStep(model, it) }
-            if (language == null) Action("Обновить", enabled = model.busy == null, onClick = model::refresh) else Learn(model, language)
+            if (language == null) Action("Обновить", enabled = model.busy == null, onClick = model::refresh) else Learn(model, language, onFeed)
         }
         "items" -> language?.items?.let { items ->
             Section("Конструкции") { items.forEach { ItemRow(model, it, items) } }
@@ -53,12 +53,13 @@ fun LanguagesView(model: LanguageModel) {
 }
 
 @Composable
-private fun Learn(model: LanguageModel, language: Language) {
+private fun Learn(model: LanguageModel, language: Language, onFeed: (String) -> Unit) {
     Section("${language.name}, ${language.level}") {
         Text("К повторению: ${language.due}, своих ошибок: ${language.errorsDue}, нового на сегодня: ${language.newLeft}")
         Choice(listOf<Pair<String?, String>>(null to "по телеметрии") + language.formats.keys.map { it to label(it) }, model.format) { model.format = it }
         Muted(model.format?.let { language.formats[it] } ?: "Формат выберет сервер: по весам и по тому, что было недавно.")
         Primary("Дальше", model.busy == null) { model.nextStep() }
+        Secondary("Лента объяснений") { onFeed(language.id) }
     }
     UnderTheHood(model.overview?.telemetry, language.id) { id -> language.items.find { it.id == id }?.title ?: id }
     model.overview?.quota?.let { Muted("Токены языков сегодня: ${percent(it.used.toDouble() / it.limit)} от их лимита.") }

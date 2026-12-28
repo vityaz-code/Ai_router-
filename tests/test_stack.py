@@ -318,7 +318,8 @@ def test_study_api_is_closed_to_other_departments(make_stack):
     assert stack.client.get("/v1/study/subjects", headers=headers).status_code == 200
     for path in ("..%2f..%2finternal%2fquota", "%2e%2e/%2e%2e/internal/quota", "diaries/..%2fx/y",
         "tree/..%2fx", "languages/diaries/de/x", "languages/diaries/es/..%2f..%2fmaths",
-        "languages/step/reserve"):  # fmt: skip
+        "languages/step/reserve", "languages/feed/de", "languages/feed/animation/reserve",
+        "languages/feed"):  # fmt: skip
         assert stack.client.get(f"/v1/study/{path}", headers=headers).status_code == 404, path
 
 
@@ -367,6 +368,12 @@ def test_languages_and_boss_through_gateway(make_stack, mock, burst):
     assert shown["quota"] == {"limit": 140_000, "used": 400}
     diary = f"/v1/study/languages/diaries/es/{turn['item']}"
     assert "lang_es" in stack.client.get(diary, headers=headers).text
+    frames = "\n".join(f"build | Quiero {n} | Quiero | хочу {n}" for n in range(3))
+    mock.set(answer=f"<title>\nT\n</title>\n<frames>\n{frames}\n</frames>")
+    card = post("languages/feed/animation", language="es")["card"]
+    feed = stack.client.get("/v1/study/languages/feed/es", headers=headers).json()
+    assert [item["id"] for item in feed["items"]] == [card["id"]]
+    assert feed["tiktok"] == {"status": "disabled"}
 
     for concept in ("calcul_litteral", "probabilites"):
         mock.set(answer=step)

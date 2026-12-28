@@ -541,6 +541,26 @@ class AppTest {
     }
 
     @Test
+    fun `feed opens from the languages and leads to practice`() {
+        click("Study")
+        wait("Mathématiques")
+        click("Языки")
+        wait("Español")
+        click("Español")
+        click("Лента объяснений")
+        wait("Quiero: чего я хочу")
+        shot("feed-app")
+        click("Заниматься")
+        wait("Собери")
+        assertEquals("""{"language":"es","item":"querer"}""", sent("/v1/study/languages/step"))
+        click("Лента объяснений")
+        wait("Quiero: чего я хочу")
+        screen.runOnUiThread { screen.activity.onBackPressedDispatcher.onBackPressed() }
+        wait("К повторению")
+        assertNull(app.feed.language)
+    }
+
+    @Test
     @Config(qualifiers = "+night")
     fun `languages in the dark`() {
         click("Study")

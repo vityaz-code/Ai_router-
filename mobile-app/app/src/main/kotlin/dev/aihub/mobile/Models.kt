@@ -220,7 +220,7 @@ class ConnectionModel(app: HubApp) : Model(app) {
     }
 
     fun wipe() = run("Стираю данные") {
-        val models = listOf(app.accounts, app.coding, app.study, app.languages, app.daily)
+        val models = listOf(app.accounts, app.coding, app.study, app.languages, app.feed, app.daily)
         try {
             // Сначала останавливаются все отделы: иначе ответ, пришедший позже, снова лёг бы на диск.
             withContext(Dispatchers.Main) {
@@ -247,6 +247,7 @@ class ConnectionModel(app: HubApp) : Model(app) {
         app.coding.forget()
         app.study.forget()
         app.languages.forget()
+        app.feed.forget()
         app.daily.forget()
     }
 }

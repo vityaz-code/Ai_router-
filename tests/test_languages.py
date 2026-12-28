@@ -4,6 +4,7 @@ import ast
 import json
 import re
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 import telemetry
@@ -54,8 +55,9 @@ async def overview(hub, code):
 # --- изоляция ---
 
 
-def test_module_does_not_know_the_school():
-    tree = ast.parse((ROOT / "router" / "languages.py").read_text())
+@pytest.mark.parametrize("module", ["languages", "language_feed", "video_search"])
+def test_module_does_not_know_the_school(module):
+    tree = ast.parse((ROOT / "router" / f"{module}.py").read_text())
     names = {
         alias if isinstance(node, ast.ImportFrom) else alias
         for node in ast.walk(tree)
@@ -163,7 +165,8 @@ async def test_daily_limit_of_new_items_and_review(study, mock, clock):  # noqa:
         assert step["kind"] == "new"
     mock.set(answer=STEP)
     done = (await hub.post("/languages/step", language="es")).json()
-    tomorrow = (clock.time + timedelta(days=1)).date().isoformat()
+    here = clock.time.astimezone(ZoneInfo("Europe/Paris"))  # день ученика, а не UTC
+    tomorrow = (here + timedelta(days=1)).date().isoformat()
     assert (done["status"], done["next_due"]) == ("done_today", tomorrow)
     assert mock.calls() == []
     clock.forward(days=1)

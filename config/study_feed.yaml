@@ -1,0 +1,20 @@
+# Лента языков: анимированные объяснения и найденные учебные видео TikTok.
+version: 1
+
+animation:
+  ttl_hours: 336        # через две недели объяснение исчезает, его можно сделать заново
+
+tiktok:
+  # none - TikTok не опрашивается. research_api - официальный TikTok Research API: нужны
+  # STUDY_TIKTOK_CLIENT_KEY и STUDY_TIKTOK_CLIENT_SECRET в .env и одобренная TikTok заявка.
+  provider: none
+  ttl_hours: 24         # столько живёт результат поиска, в том числе пустой. Не больше 720
+  daily_requests: 10    # поисков за сутки UTC на все языки
+  retry_minutes: 60     # пауза после любой ошибки
+  max_candidates: 5
+
+# cefr - уровень, под который подбираются видео. Хэштеги подобраны вручную.
+languages:
+  es: {cefr: A1, hashtags: [испанскийязык, испанскийснуля, aprenderespanol, learnspanish]}
+  fr: {cefr: B2, hashtags: [apprendrelefrancais, francaisfamilier, expressionsfrancaises, francaisb2]}
+  en: {cefr: B1, hashtags: [learnenglish, everydayenglish, phrasalverbs, englishspeaking]}

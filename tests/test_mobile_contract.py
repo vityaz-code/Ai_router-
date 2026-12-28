@@ -22,7 +22,8 @@ ANSWERS = {
     "modes": "<explanation>\nX\n</explanation>\n<question>\nQ\n</question>\n<expected>\nE\n</expected>\n"
     "<hint>\nH\n</hint>\n<scores>\nmethode: 0.9\nexactitude: 0.9\nusage: 0.8\nproduction: 0.7\n"
     "calcul_litteral: 0.9\nprobabilites: 0.4\n</scores>\n<feedback>\nBien\n</feedback>\n"
-    "<error_tag>\ncalcul\n</error_tag>",
+    "<error_tag>\ncalcul\n</error_tag>\n<title>\nT\n</title>\n<frames>\nappear | Hola | - | a\n"
+    "build | Hay pan | Hay | b\nhighlight | Hay pan | pan | c\n</frames>",
     "daily": None,
     "admin": None,
 }
@@ -36,7 +37,7 @@ def test_client_speaks_the_real_contract(make_stack, mock, monkeypatch, scenario
         monkeypatch.setenv("CLASSROOM_BASE_URL", mock.url)
     stack = make_stack(budget=10_000_000)
     today = datetime.now(UTC).isoformat()
-    due = datetime.now(UTC) + timedelta(days=5)
+    due = datetime.now() + timedelta(days=5)  # день ученика, см. conftest
     due = {"year": due.year, "month": due.month, "day": due.day}
     mock.set(
         {"gemini": "500"} if scenario == "study" else {},

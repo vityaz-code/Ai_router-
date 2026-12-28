@@ -23,6 +23,7 @@ DEFAULTS = {
     "work": {},  # id курса -> courseWork
     "submissions": {},
     "materials": {},  # id курса -> courseWorkMaterial (le cours)
+    "videos": [],  # TikTok Research API
 }
 settings = dict(DEFAULTS)
 
@@ -299,3 +300,37 @@ async def course_materials(course: str, request: Request):
 @app.get("/v1/courses/{course}/courseWork/-/studentSubmissions")
 async def submissions(course: str, request: Request):
     return classroom(request, "studentSubmissions", settings["submissions"].get(course, []))
+
+
+# --- TikTok Research API ---
+
+
+@app.post("/v2/oauth/token/")
+async def tiktok_token(request: Request):
+    form = (await request.body()).decode()
+    calls.append({"api": "tiktok_token", "secret": "", "body": form})
+    if modes.get("tiktok_token"):  # настоящий API сообщает об отказе с кодом 200
+        return {"error": "invalid_client", "error_description": f"mock failure for {form}"}
+    return {"access_token": "clt.mock", "expires_in": 7200, "token_type": "Bearer"}
+
+
+@app.post("/v2/research/video/query/")
+async def tiktok_videos(request: Request):
+    secret = request.headers.get("authorization", "").removeprefix("Bearer ")
+    calls.append(
+        {
+            "api": "tiktok",
+            "secret": secret,
+            "fields": request.query_params["fields"],
+            "cookies": request.cookies,
+            "body": await request.json(),
+        }
+    )
+    mode = modes.get("tiktok", "ok")
+    if mode == "garbage":
+        return {"data": "nope"}
+    if mode != "ok":
+        error = {"code": f"mock_{mode}", "message": f"mock failure for {secret}", "log_id": "1"}
+        return JSONResponse({"data": {}, "error": error}, int(mode))
+    data = {"videos": settings["videos"], "cursor": 100, "has_more": False, "search_id": "1"}
+    return {"data": data, "error": {"code": "ok", "message": "", "log_id": "1"}}

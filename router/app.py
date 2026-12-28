@@ -18,7 +18,8 @@ from coding import coding_router
 from dispatch import Answer, ChainFailed, Dispatcher, FactCheck, StreamBroken, collect
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from languages import language_router
+from language_feed import feed_router, load_feed_config
+from languages import LanguageTutor, language_router
 from providers import Prompt, Started, Text
 from pydantic import BaseModel, ConfigDict, Field
 from secret_store import SecretStore
@@ -30,6 +31,7 @@ from study_connectors import load_connectors
 from study_subjects import Subjects
 from study_sync import Sync
 from telemetry import Log
+from video_search import load_search
 
 KEEPALIVE_SECONDS = 15
 UNSUPPORTED = ("tools", "tool_choice", "functions", "function_call", "response_format", "audio")
@@ -236,9 +238,13 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
             )
         )
         # Языкам не передаётся ничего школьного: ни предметы, ни граф, ни источники.
-        app.include_router(
-            language_router(settings, dispatcher, state, Log(journal / "languages.json", timezone))
-        )
+        journal = Log(journal / "languages.json", timezone)
+        tutor = LanguageTutor(settings, dispatcher, state, journal)
+        app.include_router(language_router(tutor))
+        feed = load_feed_config(settings.config_dir / "study_feed.yaml")
+        search = load_search(env, feed.tiktok.provider)
+        log.info("video search: %s", search.name if search else "off")
+        app.include_router(feed_router(tutor, feed, search))
     app.include_router(admin_router(providers, school))
 
     def parse_call(

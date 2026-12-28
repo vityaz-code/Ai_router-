@@ -265,11 +265,11 @@ class LanguageTutor:
 
     # --- выбор ---
 
-    def _missing(self, code: str, data: dict[str, Any], item_id: str) -> str | None:
+    def missing(self, code: str, data: dict[str, Any], item_id: str) -> str | None:
         """i+1: самая ранняя незнакомая конструкция, без которой эту давать рано."""
         for needed in self.packs[code].items[item_id].requires:
             if level(self.memory.item(data, needed)) < KNOWN:
-                return self._missing(code, data, needed) or needed
+                return self.missing(code, data, needed) or needed
         return None
 
     def new_left(self, code: str, data: dict[str, Any], today: date) -> int:
@@ -298,7 +298,7 @@ class LanguageTutor:
             if not self.new_left(code, data, today):
                 return None
             for item, node in nodes.items():
-                if node["srs"] is None and self._missing(code, data, item) is None:
+                if node["srs"] is None and self.missing(code, data, item) is None:
                     return Target(item, "new")
             return None
 
@@ -314,7 +314,7 @@ class LanguageTutor:
             return Target(None, "chosen", halt="rest")
         data = self.memory.load(code)
         if item_id:
-            return Target(self._missing(code, data, item_id) or item_id, "chosen")
+            return Target(self.missing(code, data, item_id) or item_id, "chosen")
         target = self._next(code, data, self.log.today())
         return target or Target(None, "due", halt="done_today")
 
@@ -337,7 +337,7 @@ class LanguageTutor:
 
     # --- промпты ---
 
-    def _header(self, code: str, item_id: str) -> str:
+    def header(self, code: str, item_id: str) -> str:
         pack, item = self.packs[code], self.item(code, item_id)
         return (
             f"Язык: {pack.name}, уровень: {pack.level}\nЯзык объяснений: {pack.explain_in}\n"
@@ -349,13 +349,17 @@ class LanguageTutor:
             return "<carnet>\n</carnet>"
         return f"<carnet>\n{self.diary(code, item_id).compact()}\n</carnet>"
 
+    def known(self, code: str, besides: str) -> list[str]:
+        """Конструкции, на которых можно строить новую: i+1."""
+        data = self.memory.load(code)
+        return [
+            item.title
+            for item_id, item in self.packs[code].items.items()
+            if item_id != besides and level(self.memory.item(data, item_id)) >= KNOWN
+        ]
+
     def _step_prompt(self, code: str, target: Target, plan: Plan) -> Prompt:
         pack, data = self.packs[code], self.memory.load(code)
-        known = [
-            item.title
-            for item_id, item in pack.items.items()
-            if item_id != target.item and level(self.memory.item(data, item_id)) >= KNOWN
-        ]
         tag = f"{plan.tag} ({ERROR_TAGS[plan.tag]})" if plan.tag else "нет"
         what = pack.formats.get(plan.format, "")
         if target.card:
@@ -365,8 +369,8 @@ class LanguageTutor:
                 f"не показывая её.\nБыло: {card['wrong']}\nНадо: {card['right']}"
             )
         content = (
-            f"{self._carnet(code, target.item)}\n{self._header(code, target.item)}\n"
-            f"Уже знает: {'; '.join(known) or 'ничего'}\n"
+            f"{self._carnet(code, target.item)}\n{self.header(code, target.item)}\n"
+            f"Уже знает: {'; '.join(self.known(code, target.item)) or 'ничего'}\n"
             f"Формат: {plan.format} - {what}\n"
             f"Сложность: {plan.tier} из {telemetry.MAX_TIER}\nЧастая ошибка: {tag}"
         )
@@ -378,7 +382,7 @@ class LanguageTutor:
         tags = "\n".join(f"- {name}: {about}" for name, about in ERROR_TAGS.items())
         rule = f"Обязательное правило: {pending['constraint']}\n" if pending["constraint"] else ""
         content = (
-            f"{self._header(code, item_id)}\nФормат: {pending['format']}\n"
+            f"{self.header(code, item_id)}\nФормат: {pending['format']}\n"
             f"Варианты: {'да' if self.packs[code].variants else 'нет'}\nТипы ошибок:\n{tags}\n{rule}"
             f"<exercice>\n{pending['question']}\n</exercice>\n"
             f"<corrige>\n{pending['expected']}\n</corrige>\n<reponse>\n{answer}\n</reponse>"
@@ -387,7 +391,7 @@ class LanguageTutor:
 
     # --- квота ---
 
-    def _reserve(self, prompt: Prompt, ceiling: int) -> Reservation:
+    def reserve(self, prompt: Prompt, ceiling: int) -> Reservation:
         size, output = prompt_size(prompt), self.role.max_output_tokens
         check = size + estimate_tokens(ANSWER_CHECK_PROMPT + CHECK_NOTE) + output
         check += self.settings.fact_check_role.max_output_tokens
@@ -398,16 +402,16 @@ class LanguageTutor:
     def reserve_step(self, code: str, target: Target, format: str | None, ceiling: int):
         if target.halt:
             return self.state.reserve(0, 0, ceiling)
-        return self._reserve(
+        return self.reserve(
             self._step_prompt(code, target, self.plan(code, target, format)), ceiling
         )
 
     def reserve_answer(self, code: str, item_id: str, answer: str, ceiling: int) -> Reservation:
-        return self._reserve(self._grade_prompt(code, item_id, answer), ceiling)
+        return self.reserve(self._grade_prompt(code, item_id, answer), ceiling)
 
     # --- шаг ---
 
-    async def _ask(self, code: str, prompt: Prompt, reservation: Reservation):
+    async def ask(self, code: str, prompt: Prompt, reservation: Reservation):
         note = CHECK_NOTE.format(name=self.packs[code].name)
         provider, text, answer = await collect(
             self.dispatcher.checked_answer(
@@ -426,7 +430,7 @@ class LanguageTutor:
             if not diaries.exists(item_id):
                 diaries.create(f"lang_{code}", self.item(code, item_id).title, item_id)
             plan = self.plan(code, target, format)
-            provider, text, answer = await self._ask(
+            provider, text, answer = await self.ask(
                 code, self._step_prompt(code, target, plan), reservation
             )
             check = answer.fact_check
@@ -536,7 +540,7 @@ class LanguageTutor:
         received = telemetry.now()
         with Exclusive(self.running, (code, item_id)):
             pending = self.check_pending(code, item_id, step_id)
-            provider, text, answer = await self._ask(
+            provider, text, answer = await self.ask(
                 code, self._grade_prompt(code, item_id, answer_text), reservation
             )
             check, diaries = answer.fact_check, self.diaries(code)
@@ -688,7 +692,7 @@ class LanguageTutor:
                             "id": i,
                             "title": item.title,
                             "about": item.about,
-                            "missing": self._missing(code, data, i),
+                            "missing": self.missing(code, data, i),
                         }
                         | self.public(nodes[i])
                         for i, item in pack.items.items()
@@ -726,11 +730,9 @@ class LanguageAnswer(LanguageHint):
     latency_ms: Latency | None = None
 
 
-def language_router(
-    settings: Settings, dispatcher: Dispatcher, state: State, log: Log
-) -> APIRouter:
-    tutor = LanguageTutor(settings, dispatcher, state, log)
-    meter = Meter(settings, state)
+def language_router(tutor: LanguageTutor) -> APIRouter:
+    state = tutor.state
+    meter = Meter(tutor.settings, state)
     router = APIRouter(dependencies=DEPENDENCIES)
     Ceiling = Annotated[int, Header()]
 

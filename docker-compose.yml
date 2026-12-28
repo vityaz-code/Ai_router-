@@ -80,6 +80,9 @@ services:
       IMAP_PASSWORD: ${STUDY_IMAP_PASSWORD:-}
       IMAP_FOLDER: ${STUDY_IMAP_FOLDER:-}
       IMAP_SENDERS: ${STUDY_IMAP_SENDERS:-}
+      # Поиск видео для ленты языков. Включается в config/study_feed.yaml.
+      TIKTOK_CLIENT_KEY: ${STUDY_TIKTOK_CLIENT_KEY:-}
+      TIKTOK_CLIENT_SECRET: ${STUDY_TIKTOK_CLIENT_SECRET:-}
     networks: [study_net, study_egress]
     volumes:
       - ./config:/config:ro

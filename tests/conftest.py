@@ -12,6 +12,10 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "router"))
 
+# День ученика. Иначе между полуночью в Париже и полуночью UTC тесты с датами падают.
+os.environ["TZ"] = "Europe/Paris"
+time.tzset()
+
 SECRETS = {"anthropic": "sk-ant-SECRET", "openai": "sk-oai-SECRET", "gemini": "AIza-SECRET"}
 ACCOUNT_ENV = {
     f"{api.upper()}_ACCOUNTS": f"main={secret}-1,backup={secret}-2"
@@ -96,7 +100,7 @@ def config_dir(tmp_path):
     """Копия боевого конфига; write_quotas меняет только бюджет и burst."""
     directory = tmp_path / "config"
     directory.mkdir()
-    for name in ("routing_tiers.yaml", "quotas.yaml", "study_subjects.yaml"):
+    for name in ("routing_tiers.yaml", "quotas.yaml", "study_subjects.yaml", "study_feed.yaml"):
         (directory / name).write_text((ROOT / "config" / name).read_text())
     return directory
 

@@ -185,6 +185,25 @@ class FakeGateway : Dispatcher() {
             "variants":[{"register":"вежливо","text":"Quisiera agua","nuance":"мягче, в кафе"}],
             "answer_check":{"status":"verified","reason":null,"notes":null},"verification":"verified","mastery":0.6,"closed":false,
             "srs":{"interval":1,"due":"2026-12-29","reps":1,"lapses":0},"engine":$engine}"""
+        fun card(id: String, title: String, kind: String, verification: String, ttl: Int = 1_000_000) = """{"type":"animation_spec","id":"$id",
+            "language":"es","level":"A1","level_source":"course","item":"querer","kind":"$kind","title":"$title","verification":"$verification",
+            "provider":"claude","created_at":"x","expires_at":"x","ttl_seconds":$ttl,"animation_spec":{"version":1,"frames":[
+            {"motion":"appear","text":"Quiero agua","highlight":null,"caption":"Я хочу воды","ms":2500},
+            {"motion":"build","text":"Quiero un café con leche","highlight":"Quiero","caption":"quiero = я хочу","ms":3000},
+            {"motion":"highlight","text":"Quiero un café con leche","highlight":"un café con leche","caption":"дальше предмет","ms":3000}]}}"""
+        val video = """{"type":"tiktok_educational","id":"738","language":"es","level":"A1","level_source":"query","title":"Cinco frases con querer",
+            "query":"#aprenderespanol #learnspanish","source_url":"https://www.tiktok.com/@prof.ana/video/738","author":"prof.ana",
+            "verification":"[UNVERIFIED]","created_at":"x","expires_at":"x","ttl_seconds":3600}"""
+        fun feed(items: String, tiktok: String) =
+            """{"language":"es","level":"A1","items":[$items],"next":{"item":"querer","title":"Quiero + infinitivo"},"tiktok":{"status":"$tiktok"}}"""
+        val first = card("aaaaaaaaaaaa", "Quiero: чего я хочу", "due", "verified")
+        // Свои тексты: соседняя страница ленты уже собрана, и тест не должен путать её с текущей.
+        val second = card("bbbbbbbbbbbb", "Второе объяснение", "new", "[UNVERIFIED]").replace("Я хочу воды", "Воды!")
+            .replace("quiero = я хочу", "глагол").replace("дальше предмет", "предмет")
+        replies["GET /v1/study/languages/feed/es"] = feed("$first,$second,$video", "ok")
+        replies["GET /v1/study/languages/feed/fr"] = feed("", "disabled").replace("\"es\"", "\"fr\"").replace("A1", "B2")
+        replies["POST /v1/study/languages/feed/animation"] = """{"status":"animation","language":"es","item":"querer","card":$first,
+            "answer_check":{"status":"verified","reason":null,"notes":null},"verification":"verified","provider":"claude"}"""
         replies["POST /v1/chat/completions"] = """data: {"choices":[{"delta":{"content":"Поставь "}}]}
 
 data: {"choices":[{"delta":{"content":"**чайник**."}}]}

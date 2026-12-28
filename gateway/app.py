@@ -53,7 +53,10 @@ class DepartmentApi:
 
 
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
-STUDY_METERED = ("step", "answer", "boss", "boss/answer", "languages/step", "languages/answer")
+STUDY_METERED = (
+    "step", "answer", "boss", "boss/answer", "languages/step", "languages/answer",
+    "languages/feed/animation",
+)  # fmt: skip
 APIS = {
     "coding": DepartmentApi(
         re.compile(rf"projects|tasks|tasks/{NAME}|diaries|diaries/{NAME}(/entries)?"),
@@ -65,6 +68,7 @@ APIS = {
             rf"subjects|sync|quarantine|cours|readiness|grades|step|hint|answer|boss|boss/answer|telemetry|tree/{NAME}"
             rf"|diaries/{NAME}/{NAME}"
             rf"|languages|languages/(step|hint|answer)|languages/diaries/(es|fr|en)/{NAME}"
+            rf"|languages/feed/(es|fr|en|animation)"
         ),
         {path: f"/internal/study/{path}/reserve" for path in STUDY_METERED},
         dict.fromkeys(STUDY_METERED, 1800) | {"sync": 300},
