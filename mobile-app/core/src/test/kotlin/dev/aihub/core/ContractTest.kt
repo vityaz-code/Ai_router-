@@ -96,11 +96,14 @@ class ContractTest {
 
         val prepared = api.runTask(TaskRequest("mobile", "phone-1", "Цель", execute = false))
         assertEquals("prepared" to "checked", prepared.status to prepared.dependencies.status)
-        val done = api.runTask(TaskRequest("mobile", "phone-1", instructions = "Дальше", apply = true))
+        val done = api.runTask(TaskRequest("mobile", "phone-1", instructions = "Дальше", apply = true, runId = "run-1"))
         assertEquals("done", done.status)
         assertEquals(listOf(Change("a.txt", "text\n")), done.changes)
         assertTrue(done.applied)
         assertEquals("verified", done.answerCheck?.status)
+        assertEquals(TaskState(running = false, result = done), api.task("phone-1"))
+        assertEquals("run-1", done.runId)
+        assertNull(api.task("missing"))
         api.addEntry("phone-1", "next_step", "С телефона")
         assertEquals(listOf("phone-1"), api.diaries())
         assertTrue("С телефона" in api.diary("phone-1"))
@@ -150,6 +153,7 @@ class ContractTest {
         val chat = DailyChat(phone.storage.daily)
         chat.send(api, "Привет", Attachment("a.txt", "файл"), factCheck = false) {}
         chat.send(api, "Проверь", null, factCheck = true) {}
+        assertTrue(api.freeTokens()!! > 0)
         val answers = phone.storage.daily.messages().map { it.value }.filter { it.author == Author.ASSISTANT }
         assertEquals(listOf("openai answer", "openai answer"), answers.map { it.text })
         assertEquals(listOf("skipped", "verified"), answers.map { it.factCheck?.status })

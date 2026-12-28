@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -16,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.aihub.core.Concept
+import dev.aihub.core.NOT_IN_PROGRAM
 import dev.aihub.core.QuarantineEntry
 import dev.aihub.core.SourceStatus
 import dev.aihub.core.Step
@@ -79,6 +81,7 @@ private fun ConceptRow(model: StudyModel, subject: Subject, concept: Concept) = 
     }
     ScaleBar(concept.mastery.toFloat())
     concept.recheck?.let { Muted("Перепроверка: ${it.reason}") }
+    if (concept.outsideProgram) Muted("Gemini не нашёл тему в программе")
     Actions {
         Action("Заниматься", enabled = model.busy == null) { model.nextStep(subject.id, concept.id) }
         Action("Дневник", enabled = model.busy == null) { model.openDiary(subject.id, concept.id, concept.name) }
@@ -92,6 +95,13 @@ private fun CurrentStep(model: StudyModel, step: Step) = Section(step.name ?: "�
         "blocked" -> {
             Text("Сначала нужны темы из других предметов:")
             step.requires.forEach { Text("• $it") }
+        }
+        "not_in_program" -> {
+            if (step.requestedConcept != null && step.requestedConcept != step.concept) {
+                Muted("Проверена тема, которая нужна для «${step.requestedConcept}».")
+            }
+            Notice(NOT_IN_PROGRAM, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+            Muted("Если это ошибка, сверь тему с Bulletin officiel и запроси её ещё раз.")
         }
         else -> {
             Verdict(Verification.of(step.verification))
@@ -121,6 +131,7 @@ private fun CurrentStep(model: StudyModel, step: Step) = Section(step.name ?: "�
 private val SOURCES = mapOf("pronote" to "PRONOTE", "classroom" to "Classroom", "mail" to "Почта")
 private val STATUSES = mapOf(
     "ok" to "отвечает",
+    "partial" to "прочитано не всё",
     "auth_error" to "вход отклонён или токен протух",
     "unavailable" to "не отвечает",
     "invalid_response" to "неожиданный ответ",
@@ -152,11 +163,9 @@ private fun School(model: StudyModel) {
             SourceRow(SOURCES[name] ?: name, source, hubApp().now() - loaded.at)
         }
         model.lastRun?.let { run ->
-            when (run.noNewTasks) {
-                true -> Notice("Новых заданий нет: ответили все источники.")
-                null -> Notice("Есть ли новое, неизвестно: ответили не все источники.")
-                false -> run.events.forEach { EventRow(it) }
-            }
+            if (run.noNewTasks == true) Notice("Новых заданий нет: все источники прочитаны полностью.")
+            if (run.noNewTasks == null) Notice("Есть ли новое, неизвестно: ответили не все источники или прочитано не всё.")
+            run.events.forEach { EventRow(it) }
         }
         Primary("Опросить школу", model.busy == null) { model.runSync(false) }
         if (loaded?.report?.sources?.values?.any { it.status == "auth_error" } == true) {
@@ -184,7 +193,7 @@ private fun subjectName(model: StudyModel, id: String?) = model.subjects?.find {
 private fun SourceRow(name: String, source: SourceStatus, sinceLoaded: Long) = Row(
     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
-    if (source.status != "not_configured") Mark(!source.stale)
+    if (source.status != "not_configured") Mark(!source.stale && source.status != "partial")
     Column {
         Text("$name: ${STATUSES[source.status] ?: source.status}")
         source.ageSeconds?.let {

@@ -8,9 +8,10 @@
 import json
 import os
 import re
+import unicodedata
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -37,6 +38,8 @@ CLOSED = 0.85
 MIN_VERIFIED = 2  # одного удачного ответа мало, чтобы считать понятие закрытым
 UNVERIFIED_CAP = 0.84  # без проверки Gemini понятие закрыть нельзя
 MAX_MATERIALS = 8000
+# Сколько дней понятие, которого Gemini не нашёл в программе, не предлагается само.
+OUTSIDE_PROGRAM_DAYS = 14
 
 DIMENSIONS = {
     "terminologie": "vocabulaire, définitions et notations exactes",
@@ -259,6 +262,7 @@ class Mastery:
 
     def get(self, subject: str, concept: str) -> dict[str, Any]:
         empty = {"dimensions": {}, "verified_answers": 0, "recheck": None, "pending": None}
+        empty["outside_program"] = None  # дата, когда Gemini не нашёл понятие в программе
         return empty | self._load(subject).get(concept, {})
 
     def save(self, subject: str, concept: str, node: dict[str, Any]) -> None:
@@ -275,6 +279,12 @@ class Mastery:
     def closed(cls, node: dict[str, Any], level: float = CLOSED) -> bool:
         enough = node["verified_answers"] >= MIN_VERIFIED
         return enough and not node["recheck"] and cls.value(node) >= max(level, CLOSED)
+
+    @staticmethod
+    def outside(node: dict[str, Any]) -> bool:
+        since = node["outside_program"]
+        limit = timedelta(days=OUTSIDE_PROGRAM_DAYS)
+        return bool(since) and date.today() - date.fromisoformat(since) < limit
 
     def bridge_open(self, bridge: Bridge) -> bool:
         return self.closed(self.get(bridge.subject, bridge.concept), bridge.level)
@@ -306,6 +316,7 @@ class Mastery:
             "closed": self.closed(node),
             "dimensions": {name: node["dimensions"].get(name) for name in DIMENSIONS},
             "recheck": node["recheck"],
+            "outside_program": self.outside(node),
         }
 
 
@@ -354,7 +365,9 @@ class Tutor:
         """Самый глубокий незакрытый prérequis. В чужой предмет не заходит."""
         local, bridges = self.graphs.requires(subject, concept)
         for item in local:
-            if not self.mastery.closed(self.mastery.get(subject, item)):
+            node = self.mastery.get(subject, item)
+            # Того, чего нет в программе, не требуем и как prérequis: иначе предмет встал бы.
+            if not self.mastery.closed(node) and not self.mastery.outside(node):
                 return self._descend(subject, item)
         missing = tuple(b for b in bridges if not self.mastery.bridge_open(b))
         return Choice(concept, bridges=missing)
@@ -375,13 +388,17 @@ class Tutor:
             for c, config in concepts.items()
             if self.subjects.level_reached(config.level) and not self.mastery.closed(nodes[c])
         ]
+        skipped = [c for c in order if self.mastery.outside(nodes[c])]
         blocked = None
         for item in order:
+            if item in skipped:
+                continue
             choice = self._descend(subject, item)
             if not choice.bridges:
                 return choice
             blocked = blocked or choice
-        return blocked or Choice(None)
+        # Кроме них ничего не осталось: перепроверяем, а не объявляем предмет законченным.
+        return blocked or Choice(skipped[0] if skipped else None)
 
     def _mode(self, node: dict[str, Any]) -> tuple[str, str]:
         """(режим, измерение, на которое нацелен шаг)"""
@@ -482,6 +499,16 @@ class Tutor:
                 config = self.graphs.get(subject, concept)
                 diaries.create(subject, f"{config.name} ({config.level})", concept)
             program, usage = await self._check_program(subject, concept, reservation)
+            node = self.mastery.get(subject, concept)
+            outside = program.status == "none"
+            if program.status == "checked":
+                node["outside_program"] = None
+            if outside:
+                node["outside_program"] = date.today().isoformat()
+                node["pending"] = None  # и по прежнему заданию понятие закрыть нельзя
+            self.mastery.save(subject, concept, node)
+            if outside:
+                return self._outside_program(choice, subject, node, program, usage)
             mode, dimension = self._mode(self.mastery.get(subject, concept))
             prompt = self._step_prompt(subject, concept)
             provider, text, answer = await self._ask(prompt, reservation)
@@ -546,6 +573,28 @@ class Tutor:
                 "usage": {"total_tokens": usage + answer.prompt_tokens + answer.completion_tokens},
             }
 
+    def _outside_program(
+        self, choice: Choice, subject: str, node: dict[str, Any], program: FactsCheck, usage: int
+    ) -> dict[str, Any]:
+        """Понятия нет в программе класса: упражнение не готовим и предупреждаем."""
+        concept = choice.concept
+        return {
+            "status": "not_in_program",
+            "subject": subject,
+            "concept": concept,
+            "name": self.graphs.get(subject, concept).name,
+            "requested_concept": choice.requested,
+            "step_id": None,
+            "explanation": None,
+            "question": None,
+            "program_check": {"status": program.status, "reason": None, "facts": None},
+            "verification": "skipped",
+            **self.mastery.public(node),
+            "diary": f"diaries/{subject}/{concept}.md",
+            "provider": None,
+            "usage": {"total_tokens": usage},
+        }
+
     async def _check_program(
         self, subject: str, concept: str, reservation: Reservation
     ) -> tuple[FactsCheck, int]:
@@ -557,13 +606,15 @@ class Tutor:
                 check = FactsCheck("unverified", "gemini_unavailable")
             else:
                 usage = finished.prompt_tokens + finished.completion_tokens
-                check = parse_facts(text)
+                check = parse_facts(text, finished.reason)
         else:
             check = FactsCheck("unverified", "quota_exhausted")
-        if check.facts:
+        if check.status == "checked":
             entry = f"Programme vérifié :\n{check.facts}"
+        elif check.facts:
+            entry = f"{MARKER} programme vérifié en partie ({check.reason}) :\n{check.facts}"
         elif check.status == "none":
-            entry = "Notion absente du programme officiel de ce niveau"
+            entry = "Notion absente du programme officiel de ce niveau, aucun exercice préparé"
         else:
             entry = f"{MARKER} vérification indisponible ({check.reason}), programme non vérifié"
         self.diaries(subject).add(concept, "facts", "gemini", entry)
@@ -602,6 +653,8 @@ class Tutor:
             provider, text, answer = await self._ask(prompt, reservation)
             check = answer.fact_check
             scores = parse_scores(block(text, "scores"))
+            if unread := unread_scores(block(text, "scores")):
+                self._note(subject, concept, provider, f"Notes non reconnues : {', '.join(unread)}")
             feedback = block(text, "feedback")
             if not scores or not feedback or answer.finish_reason != "stop":
                 self._note(subject, concept, provider, "Évaluation incomplète, à refaire")
@@ -670,11 +723,31 @@ class Exclusive:
         self.running.discard(self.key)
 
 
+_MARKUP = r"(?:[^\w\n]|_)*"  # маркеры списка, ** и пробелы, но не перевод строки
+SCORE_LINE = re.compile(rf"^{_MARKUP}([^\W\d_][^:\n]*?){_MARKUP}:{_MARKUP}(.*?){_MARKUP}$", re.M)
+
+
+def _score_lines(text: str) -> list[tuple[str, str]]:
+    """(название без акцентов и регистра, значение)"""
+    text = unicodedata.normalize("NFC", text)
+    return [(normalize(match[1]), match[2]) for match in SCORE_LINE.finditer(text)]
+
+
 def parse_scores(text: str) -> dict[str, float]:
     """Непонятная строка пропускается, значение вне 0..1 делает оценку недействительной."""
+    lines = dict(_score_lines(text))
     scores = {}
     for name in DIMENSIONS:
-        match = re.search(rf"^\W*{name}\W*?:\W*(\d+(?:[.,]\d+)?)\s*$", text, re.M | re.I)
-        if match:
-            scores[name] = float(match[1].replace(",", "."))
+        if re.fullmatch(r"\d+(?:[.,]\d+)?", lines.get(name, "")):
+            scores[name] = float(lines[name].replace(",", "."))
     return scores if all(0 <= s <= 1 for s in scores.values()) else {}
+
+
+def unread_scores(text: str) -> list[str]:
+    """Строки, которые parse_scores не понял. NA - законный ответ, а не ошибка."""
+    result = []
+    for name, value in _score_lines(text):
+        number = re.fullmatch(r"\d+(?:[.,]\d+)?", value)
+        if name not in DIMENSIONS or not (number or value.upper() in {"NA", "N/A"}):
+            result.append(f"{name} = {value[:20]}")
+    return result[:8]

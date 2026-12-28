@@ -34,8 +34,12 @@ open class HubApp : Application() {
     val study by lazy { StudyModel(this) }
     val daily by lazy { DailyModel(this) }
 
+    /** Идёт стирание: новые запросы не начинаются. Меняется только в главном потоке. */
+    var wiping = false
+
     /** Подменяются в тестах: в Robolectric нет Android Keystore. */
     protected open fun vaultKey(owner: Owner): SecretKey = KeystoreKeys.get(owner)
+    open fun forgetKeys() = KeystoreKeys.clear()
     open fun now(): Long = System.currentTimeMillis()
 
     override fun onCreate() {
@@ -55,6 +59,13 @@ object KeystoreKeys {
             val store = KeyStore.getInstance(PROVIDER).apply { load(null) }
             store.getKey(alias, null) as SecretKey? ?: generate(alias)
         }
+    }
+
+    /** После стирания данных ключи больше не нужны, а повреждённый ключ заменится новым. */
+    fun clear() = synchronized(this) {
+        cache.clear()
+        val store = KeyStore.getInstance(PROVIDER).apply { load(null) }
+        store.aliases().toList().filter { it.startsWith("aihub.") }.forEach(store::deleteEntry)
     }
 
     private fun generate(alias: String): SecretKey {

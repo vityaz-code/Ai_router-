@@ -53,6 +53,7 @@ class Storage(private val root: File, keys: (Owner) -> SecretKey, clock: () -> L
             }
         }
 
+    /** Если Keystore не отвечает - KeyUnavailable: токен есть, но сейчас его не прочитать. */
     fun token(owner: Owner): Token? =
         secrets.getValue(owner).get("token")?.let { Token.parse(it.decodeToString()) }
 

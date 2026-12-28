@@ -1,9 +1,14 @@
 package dev.aihub.core
 
 import java.io.File
+import java.security.InvalidKeyException
+import java.security.KeyStoreException
+import java.security.ProviderException
+import javax.crypto.KeyGenerator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -61,6 +66,28 @@ class DailyStoreTest {
         phone.now += DAY
         val blind = Vault(File(phone.root, "daily/data"), Department.DAILY) { error("key must not be used") }
         assertEquals(2, DailyStore(blind) { phone.now }.purge())
+        assertEquals(emptyList<File>(), phone.files("daily/data"))
+    }
+
+    @Test
+    fun `keystore failure deletes nothing, a lost key does`() {
+        add("x", "file")
+        for (failure in listOf(ProviderException("busy"), KeyStoreException("down"), InvalidKeyException("later"))) {
+            phone.keystoreFailure = failure
+            val error = assertThrows(KeyUnavailable::class.java) { store.messages() }
+            assertEquals(KeyUnavailable.TEXT, describe(error))
+            assertThrows(KeyUnavailable::class.java) { add("y") }
+            assertEquals(2, phone.files("daily/data").size)
+        }
+        phone.now += DAY // срок действует и без ключа
+        assertEquals(2, store.purge())
+        phone.keystoreFailure = null
+        add("z")
+        assertEquals(listOf("z"), texts())
+
+        val fresh = KeyGenerator.getInstance("AES").generateKey()
+        val other = DailyStore(Vault(File(phone.root, "daily/data"), Department.DAILY) { fresh }) { phone.now }
+        assertEquals(emptyList<Stored<DailyMessage>>(), other.messages())
         assertEquals(emptyList<File>(), phone.files("daily/data"))
     }
 

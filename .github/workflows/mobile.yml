@@ -1,14 +1,43 @@
-name: mobile
+name: ci
 
 on:
   push:
-    paths: ["mobile-app/**", "gateway/**", "router/**", "tests/**", ".github/workflows/mobile.yml"]
+    paths:
+      - "mobile-app/**"
+      - "gateway/**"
+      - "router/**"
+      - "cleaner/**"
+      - "config/**"
+      - "departments/**"
+      - "tests/**"
+      - "docker-compose.yml"
+      - ".env.example"
+      - ".github/workflows/mobile.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.13"}
+      - run: pip install -q -r tests/requirements.txt
+      - name: pytest
+        run: cd tests && python -m pytest -q
+
+  # Сборка образов, compose, сети и volumes: этого pytest не видит.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: tests/e2e.sh
+
   apk:
     runs-on: ubuntu-latest
     timeout-minutes: 40

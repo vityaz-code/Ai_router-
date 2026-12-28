@@ -91,6 +91,8 @@ mock '{"modes": {"anthropic": "429", "gemini": "500"}}'
 check "задача: 429 -> openai-codex" '"provider":"openai-codex"' \
   "$(coding coding tasks -d '{"project":"project-a","task_id":"t1"}')"
 DIARY=$(coding coding diaries/t1)
+check "полный результат сохранён" '"running":false,"result":\{"task_id":"t1".*"provider":"openai-codex"' "$(coding coding tasks/t1)"
+check "study в результат задачи: 403" 'HTTP/1.1 403' "$(coding study tasks/t1)"
 check "дневник: оба исполнителя" 'claude недоступен \(rate_limit\), задачу принимает openai-codex' "$DIARY"
 check "дневник: [UNVERIFIED]" '\[UNVERIFIED\] фактчекинг недоступен' "$DIARY"
 MOUNTS=$(docker inspect $(dc ps -q) --format '{{.Name}} {{range .Mounts}}{{.Name}} {{end}}' | grep -E 'coding_(workspaces|diaries)')

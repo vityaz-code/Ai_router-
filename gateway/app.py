@@ -55,7 +55,7 @@ class DepartmentApi:
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
 APIS = {
     "coding": DepartmentApi(
-        re.compile(rf"projects|tasks|diaries|diaries/{NAME}(/entries)?"),
+        re.compile(rf"projects|tasks|tasks/{NAME}|diaries|diaries/{NAME}(/entries)?"),
         {"tasks": "/internal/coding/reserve"},
         {"tasks": 1800},  # до трёх последовательных вызовов моделей
     ),

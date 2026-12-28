@@ -14,7 +14,7 @@ import json
 import logging
 import re
 import ssl
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parseaddr, parsedate_to_datetime
@@ -71,7 +71,9 @@ class Record:
 @dataclass
 class Fetched:
     records: list[Record]
-    warnings: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)  # не пусто - прочитано не всё
+    # Какие прежние записи относятся к непрочитанной части: их нельзя считать удалёнными.
+    unread: list[Callable[[Record], bool]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -139,6 +141,8 @@ class PronoteConnector:
         self.config = config
         self.token_path = token_path
         self.fingerprint = fingerprint(*(f"{k}={v}" for k, v in sorted(config.items())))
+        # Имя ребёнка и PIN сюда не входят: их правка не возвращает к жизни исходный токен.
+        self.seed = fingerprint(config.get("token", ""))
 
     def fetch(self, window: Window) -> Fetched:
         import pronotepy
@@ -175,7 +179,7 @@ class PronoteConnector:
         cls = pronotepy.ParentClient if config["account"] == "parent" else pronotepy.Client
         pin = {"account_pin": config.get("pin"), "device_name": "ai-hub"}
         if config.get("token"):
-            client = cls.token_login(**self._token(), **pin)
+            client = self._keeping_token(cls).token_login(**self._token(), **pin)
         else:
             ent = None
             if config.get("ent"):
@@ -185,37 +189,65 @@ class PronoteConnector:
             client = cls(config["url"], config["username"], config["password"], ent, **pin)
         if not client.logged_in:
             raise SourceError("auth_error", "login rejected")
-        self._save_token(client)  # старый токен уже недействителен
         if config.get("child"):
             client.set_child(config["child"])
         return client
+
+    def _keeping_token(self, cls):
+        """Клиент, который сохраняет новый токен, как только PRONOTE его выдал.
+
+        pronotepy после входа делает ещё запросы прямо в конструкторе. Если такой запрос
+        упадёт, объекта клиента не будет, а старый токен уже использован.
+        """
+        connector = self
+
+        class Client(cls):
+            def post(self, function_name, *args, **kwargs):
+                response = super().post(function_name, *args, **kwargs)
+                if function_name == "Authentification":
+                    token = response["dataSec"]["data"].get("jetonConnexionAppliMobile")
+                    if token:
+                        connector._save_token(self, token)
+                return response
+
+        return Client
 
     def _token(self) -> dict[str, str]:
         """Токен одноразовый: каждый вход выдаёт следующий, он хранится в STATE_DIR."""
         with contextlib.suppress(OSError, ValueError, KeyError):
             saved = json.loads(self.token_path.read_text())
-            if saved["seed"] == self.fingerprint:
+            if saved["seed"] == self.seed:
                 return saved["credentials"]
         return json.loads(self.config["token"])
 
-    def _save_token(self, client) -> None:
+    def _save_token(self, client, token: str | None = None) -> None:
         if not self.config.get("token"):
             return
-        saved = {"seed": self.fingerprint, "credentials": client.export_credentials()}
-        write_private(self.token_path, saved)
+        credentials = client.export_credentials()
+        if token:
+            credentials["password"] = token
+        write_private(self.token_path, {"seed": self.seed, "credentials": credentials})
 
     def _read(self, pronotepy, client, window: Window) -> Fetched:
         result = Fetched([])
         for item in client.homework(window.start, window.end):
             result.records.append(self._homework(item))
-        tests = {(r.label, r.due) for r in result.records if r.kind == "test"}
+        known = frozenset((r.label, r.due) for r in result.records if r.kind == "test")
+        tests = set(known)
+        today = date.today().isoformat()
 
-        def optional(name: str, read) -> None:
+        def optional(name: str, read, owns: Callable[[Record], bool]) -> None:
             # Школа может закрыть вкладку. Домашние задания из-за этого терять нельзя.
             try:
                 result.records.extend(read())
             except (pronotepy.PronoteAPIError, pronotepy.DataError, KeyError) as exc:
                 result.warnings.append(f"{name} unavailable: {type(exc).__name__}")
+                result.unread.append(owns)
+
+        def from_lessons(old: Record) -> bool:
+            # Контрольная из расписания приходит без текста, из домашних заданий - с текстом.
+            fresh = (old.due or "") >= today and (old.label, old.due) not in known
+            return old.kind == "test" and not old.text and fresh
 
         def lessons():
             until = min(window.end, date.today() + timedelta(days=21))
@@ -227,8 +259,12 @@ class PronoteConnector:
                     tests.add((lesson.subject.name, due))
                     yield Record("pronote", "test", lesson.subject.name, "Contrôle", due=due)
 
-        optional("tests", lambda: list(lessons()))
-        optional("grades", lambda: [self._grade(g) for g in client.current_period.grades])
+        optional("tests", lambda: list(lessons()), from_lessons)
+        optional(
+            "grades",
+            lambda: [self._grade(g) for g in client.current_period.grades],
+            lambda old: old.kind == "grade",
+        )
         return result
 
     @staticmethod
@@ -403,13 +439,16 @@ HOMEWORK_WORDS = re.compile(
 )
 MAX_MESSAGES = 200
 MAX_MESSAGE_BYTES = 256 * 1024
+YEAR_GAP_DAYS = 120  # "12/01" в октябре - это следующий год, а "12/09" в сентябре - прошедший урок
 
 
 def find_due(text: str, published: date) -> str | None:
-    """'pour le mardi 12/01' или 'avant le 12 janvier'. Без года - ближайшая дата после письма."""
+    """'pour le mardi 12/01' или 'avant le 12 janvier'. Недавно прошедшая дата - не срок."""
     numeric = r"(\d{1,2}) (\d{1,2})(?: (20\d\d))?"
     named = rf"(\d{{1,2}})(?:er)? ({'|'.join(MONTHS)})(?: (20\d\d))?"
-    prefix = r"\b(?:pour|avant|au|du|a rendre) (?:le )?(?:(?:lun|mar|mercre|jeu|vendre|same)di |dimanche )?"
+    prefix = (
+        r"\b(?:pour|avant|au|a rendre) (?:le )?(?:(?:lun|mar|mercre|jeu|vendre|same)di |dimanche )?"
+    )
     flat = normalize(text)
     found = set()
     for pattern in (numeric, named):
@@ -418,9 +457,11 @@ def find_due(text: str, published: date) -> str | None:
             month = int(month) if month.isdigit() else MONTHS.index(month) + 1
             try:
                 due = date(int(year or published.year), month, int(day))
-                if not year and due < published:
+                if not year and (published - due).days > YEAR_GAP_DAYS:
                     due = due.replace(year=due.year + 1)
             except ValueError:
+                continue
+            if due < published:
                 continue
             found.add(due.isoformat())
     return found.pop() if len(found) == 1 else None  # две разные даты - не угадываем
@@ -478,6 +519,7 @@ class ImapConnector:
         result = Fetched([])
         if len(uids) > MAX_MESSAGES:
             result.warnings.append(f"only the latest {MAX_MESSAGES} messages were read")
+            result.unread.append(lambda old: (old.published or "") >= since.isoformat())
         for uid in uids[-MAX_MESSAGES:]:
             header = self._part(box, uid, "(BODY.PEEK[HEADER.FIELDS (FROM)])")
             if not self.allowed(parseaddr(str(header["from"] or ""))[1].lower()):
@@ -556,8 +598,9 @@ def load_connectors(env: Mapping[str, str], state_dir: Path) -> list[Connector]:
     common = {"account": "student", "child": "", "pin": ""}
     token = env.get("PRONOTE_TOKEN", "").strip()
     if token:
-        fields = {"pronote_url", "username", "password", "uuid", "client_identifier"}
-        data = _json("PRONOTE_TOKEN", token, fields)
+        # Порядок постоянный: от строки ниже зависит отпечаток, который обязан пережить перезапуск.
+        fields = ("pronote_url", "username", "password", "uuid", "client_identifier")
+        data = _json("PRONOTE_TOKEN", token, set(fields))
         extra = {n: env.get(f"PRONOTE_{n.upper()}", "").strip() or d for n, d in common.items()}
         pronote = {"token": json.dumps({k: data[k] for k in fields}), "url": data["pronote_url"]}
         pronote |= {k: v for k, v in extra.items() if v}

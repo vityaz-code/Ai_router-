@@ -1,6 +1,12 @@
 # Граф понятий предмета. requires - что должно быть закрыто раньше (prérequis).
 # Понятие другого предмета - только явным мостом: "maths:derivation >= 0.85".
 # aliases ищутся в названиях контрольных и заданий, чтобы связать их с понятием.
+#
+# ПРОГРАММА: BO n° 14 от 2 апреля 2026 (arrêté du 26 février 2026, MENE2602917A), с rentrée 2026
+# для seconde и première. Для terminale до rentrée 2027 действует программа 2019 года.
+# СВЕРИТЬ ВРУЧНУЮ с текстом BO: при правке он был недоступен, изменения ниже внесены по обзорам
+# издателей и учителей (список - в departments/study/README.md, раздел «Граф maths»).
+# Спорное понятие ученику не навредит: перед каждым шагом Gemini сверяет его с программой.
 version: 1
 concepts:
   calcul_litteral:
@@ -31,6 +37,18 @@ concepts:
     name: Probabilités sur un ensemble fini
     level: seconde
     aliases: [probabilites]
+  # BO 2026: перенесено из première в seconde (tableaux croisés, arbres pondérés).
+  probabilites_conditionnelles:
+    name: "Probabilités conditionnelles : tableaux croisés, arbres pondérés, indépendance"
+    level: seconde
+    aliases: [probabilites conditionnelles, arbre pondere, tableau croise, independance]
+    requires: [probabilites]
+  # BO 2026: стала функцией de référence в seconde.
+  valeur_absolue:
+    name: "Valeur absolue : distance, intervalles, fonction valeur absolue"
+    level: seconde
+    aliases: [valeur absolue]
+    requires: [fonctions]
   second_degre:
     name: Fonctions polynômes et équations du second degré
     level: premiere
@@ -56,8 +74,9 @@ concepts:
     level: premiere
     aliases: [exponentielle]
     requires: [variations]
+  # BO 2026: по обзорам, функции cos и sin и тригонометрические уравнения ушли в terminale.
   trigonometrie:
-    name: "Trigonométrie : cercle trigonométrique, cosinus, sinus"
+    name: "Trigonométrie : cercle trigonométrique, cosinus et sinus d'un réel"
     level: premiere
     aliases: [trigonometrie, cercle trigonometrique]
     requires: [fonctions]
@@ -66,11 +85,6 @@ concepts:
     level: premiere
     aliases: [produit scalaire]
     requires: [vecteurs, trigonometrie]
-  probabilites_conditionnelles:
-    name: Probabilités conditionnelles et indépendance
-    level: premiere
-    aliases: [probabilites conditionnelles, arbre pondere, independance]
-    requires: [probabilites]
   limites:
     name: Limites de suites et de fonctions
     level: terminale

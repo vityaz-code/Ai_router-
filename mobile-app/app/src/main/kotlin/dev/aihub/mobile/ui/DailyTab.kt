@@ -83,6 +83,9 @@ fun DailyTab(model: DailyModel) {
             model.partial?.let { text -> item(key = "partial") { MarkdownText(text.ifEmpty { "…" }) } }
         }
         model.error?.let { Status(model) }
+        if (model.offerWithoutHistory) {
+            Action("Отправить без истории", enabled = model.busy == null && model.draft.isNotBlank()) { model.send(history = false) }
+        }
         Composer(model)
     }
 }
@@ -149,7 +152,7 @@ private fun Composer(model: DailyModel) {
         })
         FilterChip(model.factCheck, { haptics.select(); model.factCheck = !model.factCheck }, { ChipText("Фактчек") })
         Row(Modifier.weight(1f), Arrangement.End) {
-            Primary("Отправить", model.busy == null && model.draft.isNotBlank(), wide = false, onClick = model::send)
+            Primary("Отправить", model.busy == null && model.draft.isNotBlank(), wide = false, onClick = { model.send() })
         }
     }
 }

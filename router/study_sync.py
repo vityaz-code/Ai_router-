@@ -206,7 +206,9 @@ class Sync:
         data = self._load()["sources"].get(connector.name)
         if not data or data["fingerprint"] != connector.fingerprint:
             return None
-        return data["status"], data["detail"], data["attempted_at"]
+        # Прочитано не всё, но вход удался: для экрана подключений это исправный источник.
+        status = "ok" if data["status"] == "partial" else data["status"]
+        return status, data["detail"], data["attempted_at"]
 
     # --- хранение ---
 
@@ -278,14 +280,19 @@ class Sync:
         }
         if fetched is not None:
             previous = [Record.load(r) for r in new["records"]]
+            # Сбой вкладки - не удаление записей: иначе завтра они вернулись бы как новые.
+            kept = [r for r in previous if any(owns(r) for owns in fetched.unread)]
+            previous = [r for r in previous if r not in kept]
             keyed = [r for r in fetched.records if r.key]
             unkeyed = [r for r in fetched.records if not r.key]
             keyed += assign_keys(previous, unkeyed, window.start.isoformat())
             # Повтор одного ключа в ответе источника - та же запись.
-            unique = {r.key: r for r in keyed}
+            unique = {r.key: r for r in kept + keyed}
             new["records"] = [asdict(r) for r in unique.values()]
             new["last_success_at"] = now
             new["warnings"] = fetched.warnings
+            if fetched.warnings:
+                new["status"] = "partial"
         log.info(
             "study source=%s status=%s records=%d",
             connector.name,
@@ -520,17 +527,18 @@ class Sync:
                 "last_success_at": success
                 and datetime.fromtimestamp(success, UTC).isoformat(timespec="seconds"),
                 "age_seconds": age,
-                "stale": status != "ok" or age is None or age > STALE_SECONDS,
+                "stale": status not in {"ok", "partial"} or age is None or age > STALE_SECONDS,
                 "records": len(data["records"]) if data else 0,
                 "warnings": data["warnings"] if data else [],
             }
         active = [s for s in sources.values() if s["status"] != "not_configured"]
-        healthy = [s for s in active if not s["stale"]]
-        status = "ok" if len(healthy) == len(active) else "partial" if healthy else "failed"
+        fresh = [s for s in active if not s["stale"]]
+        complete = [s for s in fresh if s["status"] == "ok"]
+        status = "ok" if len(complete) == len(active) else "partial" if fresh else "failed"
         return {
             "status": status if active else "not_configured",
             "sources": sources,
-            # null - не знаем: хотя бы один источник не ответил.
+            # null - не знаем: хотя бы один источник не ответил или прочитан не полностью.
             "no_new_tasks": not any(e["type"] in TASK_EVENTS for e in events)
             if active and status == "ok"
             else None,

@@ -57,6 +57,7 @@ data class TaskRequest(
     val files: List<String> = emptyList(),
     val execute: Boolean = true,
     val apply: Boolean = false,
+    @SerialName("run_id") val runId: String? = null,
 )
 
 @Serializable
@@ -79,7 +80,16 @@ data class TaskResult(
     val applied: Boolean = false,
     @SerialName("apply_note") val applyNote: String? = null,
     val usage: Usage,
+    @SerialName("run_id") val runId: String? = null, // тот же, что был в запросе
 )
+
+/** Задача на сервере: идёт ли она сейчас и её последний полный ответ. */
+@Serializable
+data class TaskState(val running: Boolean, val result: TaskResult? = null)
+
+/** Запущенная задача, ответ на которую телефон ещё не получил. Переживает перезапуск приложения. */
+@Serializable
+data class PendingTask(val taskId: String, val runId: String, val text: String)
 
 class CodingApi(endpoint: Endpoint, token: Token) {
     private val gateway = Gateway(endpoint, Department.CODING, token)
@@ -118,6 +128,13 @@ class CodingApi(endpoint: Endpoint, token: Token) {
     suspend fun runTask(request: TaskRequest): TaskResult = ApiJson.decodeFromString(
         gateway.post(ApiJson.encodeToString(request), "v1", "coding", "tasks", timeout = MODEL_TIMEOUT),
     )
+
+    /** null, если сервер о такой задаче не знает. */
+    suspend fun task(taskId: String): TaskState? = try {
+        ApiJson.decodeFromString<TaskState>(gateway.get("v1", "coding", "tasks", taskId))
+    } catch (e: ApiException) {
+        if (e.status == 404) null else throw e
+    }
 }
 
 // --- Study ---
@@ -134,6 +151,7 @@ data class Concept(
     val mastery: Double,
     val closed: Boolean,
     val recheck: Recheck? = null,
+    @SerialName("outside_program") val outsideProgram: Boolean = false,
 )
 
 @Serializable
@@ -180,7 +198,7 @@ data class SyncReport(
     val events: List<SyncEvent>,
     val quarantine: Int,
     val items: List<SchoolItem> = emptyList(), // только у GET
-    // Только у POST. null - неизвестно: ответили не все источники.
+    // Только у POST. null - неизвестно: ответили не все источники или прочитано не всё.
     @SerialName("no_new_tasks") val noNewTasks: Boolean? = null,
 )
 
@@ -235,7 +253,7 @@ data class Decision(
 
 @Serializable
 data class Step(
-    val status: String, // step | disputed | blocked | completed
+    val status: String, // step | disputed | not_in_program | blocked | completed
     val subject: String,
     val concept: String? = null,
     val name: String? = null,
@@ -349,6 +367,13 @@ class DailyApi(endpoint: Endpoint, token: Token) {
         @SerialName("fact_check") val factCheck: FactCheck? = null,
         val error: JsonElement? = null,
     )
+
+    /** Остаток доли отдела. null, если сервер его не сообщил: тогда решает сам router. */
+    suspend fun freeTokens(): Long? = try {
+        ApiJson.decodeFromString<Quota>(gateway.get("v1", "quota")).let { it.shareTokens - it.usedTokens }
+    } catch (_: ApiException) {
+        null
+    }
 
     fun chat(messages: List<ChatMessage>, factCheck: Boolean): Flow<ChatEvent> {
         val body = ApiJson.encodeToString(ChatRequest(stream = true, messages))

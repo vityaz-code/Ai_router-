@@ -15,9 +15,10 @@ class Phone {
     val keys: Map<Owner, SecretKey> = (Department.entries + Admin).associateWith {
         KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     }
+    var keystoreFailure: Exception? = null
     var storage = open()
 
-    fun open() = Storage(root, keys::getValue) { now }
+    fun open() = Storage(root, { owner -> keystoreFailure?.let { throw it } ?: keys.getValue(owner) }) { now }
 
     fun files(path: String): List<File> = File(root, path).walk().filter { it.isFile }.toList()
 }

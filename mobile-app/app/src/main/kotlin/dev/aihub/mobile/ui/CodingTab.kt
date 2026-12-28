@@ -30,6 +30,10 @@ fun CodingTab(model: CodingModel) {
     }
     Page("Coding", "Проекты, дневники и задачи") {
         Status(model)
+        model.pending?.takeIf { model.busy == null }?.let {
+            Notice("Ответ на задачу ${it.taskId} до телефона не дошёл. Готовый ответ вместе с файлами хранится на сервере.")
+            Action("Забрать результат", onClick = model::takeResult)
+        }
         Projects(model)
         if (model.projects?.isNotEmpty() == true) TaskForm(model)
         model.result?.let { Result(it) }
@@ -98,6 +102,7 @@ private fun DiaryActions(model: CodingModel) {
     var text by remember { mutableStateOf("") }
     var section by remember { mutableStateOf("next_step") }
     Primary("Продолжить эту задачу", model.busy == null) { model.continueTask(diary) }
+    Action("Последний ответ с файлами", enabled = model.busy == null) { model.openResult(diary.id) }
     Section("Добавить запись") {
         Choice(listOf("next_step" to "Следующий шаг", "decisions" to "Решение", "done" to "Сделано"), section) { section = it }
         Input(text, "Текст", lines = 2) { text = it }

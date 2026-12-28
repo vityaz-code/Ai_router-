@@ -39,7 +39,7 @@ class ApiException(val status: Int, val detail: String, val retryAfter: Int? = n
         get() = when (status) {
             401 -> "Токен не принят. Проверь его в настройках подключения."
             403 -> "Доступ запрещён: $detail"
-            429 -> "Дневная квота отдела исчерпана. Она обновится в 00:00 UTC."
+            429 -> "Запрос не помещается в остаток дневной квоты отдела. Она обновится в 00:00 UTC."
             502, 504 -> "Router отдела недоступен или не успел ответить ($detail)"
             503 -> "Провайдеры сейчас недоступны" + (retryAfter?.let { ", повтори через $it с" } ?: ", повтори позже")
             else -> "Ошибка $status: $detail"
@@ -48,7 +48,7 @@ class ApiException(val status: Int, val detail: String, val retryAfter: Int? = n
 
 /** Понятный текст для любой ошибки запроса. Адреса и заголовки в него не попадают. */
 fun describe(error: Throwable): String = when (error) {
-    is ApiException, is InsecureEndpoint, is IncompleteAnswer -> error.message!!
+    is ApiException, is InsecureEndpoint, is IncompleteAnswer, is KeyUnavailable -> error.message!!
     is SocketTimeoutException -> "Gateway не ответил вовремя"
     is IOException -> "Нет связи с gateway. Проверь VPN и адрес."
     is IllegalArgumentException -> error.message ?: "Неверные данные"

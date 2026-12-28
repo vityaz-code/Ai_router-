@@ -2,8 +2,10 @@ package dev.aihub.mobile
 
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
@@ -18,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -69,6 +72,16 @@ private val ICONS = mapOf(
 
 private const val LINK = "connection"
 
+/** До Android 13 снимок для списка недавних отключается только вместе со скриншотами экрана. */
+@Composable
+private fun Secure(enabled: Boolean) {
+    val window = LocalActivity.current?.window
+    DisposableEffect(window, enabled) {
+        if (enabled) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Hub(app: HubApp) {
@@ -77,6 +90,7 @@ fun Hub(app: HubApp) {
     var accounts by rememberSaveable { mutableStateOf(false) }
     val linked = settings || accounts || !app.connection.ready
     BackHandler(settings && app.connection.ready) { settings = false }
+    if (Build.VERSION.SDK_INT < 33) Secure(linked || tab == Department.DAILY)
     HubTheme(if (linked) Accent.CONNECTIONS else Accent.of(tab)) {
         val backdrop = rememberBackdrop()
         val typing = WindowInsets.isImeVisible

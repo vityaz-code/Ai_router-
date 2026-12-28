@@ -8,6 +8,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,7 +23,12 @@ import dev.aihub.mobile.ConnectionModel
 @Composable
 fun ConnectionScreen(model: ConnectionModel, onAccounts: () -> Unit, onDone: () -> Unit) {
     var wiping by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) { onDispose(model::forgetInput) }
     Page("Подключение", "Gateway доступен только внутри твоей VPN: Tailscale или WireGuard.") {
+        if (model.keysUnavailable) {
+            Notice("Хранилище ключей телефона не отвечает, поэтому сохранённые токены сейчас не прочитать. Попробуй ещё раз или введи токены заново. Данные отделов не удалены.")
+            Action("Прочитать ещё раз", enabled = model.busy == null, onClick = model::readKeysAgain)
+        }
         Section("Адрес gateway") {
             OutlinedTextField(
                 model.endpoint, { model.endpoint = it }, Modifier.fillMaxWidth(),
@@ -51,8 +57,8 @@ fun ConnectionScreen(model: ConnectionModel, onAccounts: () -> Unit, onDone: () 
             Muted("Ключи Claude, OpenAI и Gemini, входы в PRONOTE, Classroom и почту. Нужен ADMIN_TOKEN.")
             Action("Открыть подключения", onClick = onAccounts)
         }
-        if (model.ready) {
-            Action("К отделам", onClick = onDone)
+        if (model.ready) Action("К отделам", onClick = onDone)
+        if (model.ready || model.keysUnavailable) {
             Section("Сброс") {
                 if (!wiping) Action("Стереть всё с этого телефона", color = MaterialTheme.colorScheme.error) { wiping = true }
                 else {

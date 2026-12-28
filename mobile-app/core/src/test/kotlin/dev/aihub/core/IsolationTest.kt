@@ -91,6 +91,20 @@ class IsolationTest {
     }
 
     @Test
+    fun `work started before a wipe saves nothing after it`() {
+        val storage = phone.storage
+        val (coding, study, daily) = listOf(storage.coding.generation, storage.study.generation, storage.daily.generation)
+        fill()
+        storage.wipe()
+        storage.coding.remember("t", "late", coding)
+        storage.study.put("step", "late", study)
+        assertNull(storage.daily.add(DailyMessage(Author.USER, "late"), "file", daily))
+        assertEquals(emptyList<File>(), phone.files(""))
+        storage.coding.remember("t", "new") // новая работа сохраняется
+        assertEquals(1, storage.coding.history().size)
+    }
+
+    @Test
     fun `history is limited and slots are separate`() {
         repeat(105) {
             phone.now += 1000

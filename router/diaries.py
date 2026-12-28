@@ -3,16 +3,21 @@
 Разделы узнаются по строкам "## " без отступа. Чужой текст (модели, клиента) всегда
 вставляется с отступом или цитатой, поэтому подделать раздел с фактами он не может.
 Методы синхронные и без await внутри: чтение-изменение-запись не пересекаются.
+
+Рядом лежит <task-id>.result.json - полный последний ответ исполнителя вместе с файлами:
+соединение с клиентом может оборваться раньше, чем он его получит.
 """
 
+import json
 import os
 import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
+from secret_store import write_private
 from workspaces import NAME, InvalidPath, NotFound, check_name
 
 FACTS = "Проверенные факты (Gemini)"
@@ -37,9 +42,9 @@ def now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def clip(text: str) -> str:
+def clip(text: str, limit: int = MAX_ENTRY_CHARS) -> str:
     text = text.strip()
-    return text if len(text) <= MAX_ENTRY_CHARS else text[:MAX_ENTRY_CHARS] + " […]"
+    return text if len(text) <= limit else text[:limit] + " […]"
 
 
 def quote(text: str) -> str:
@@ -137,13 +142,34 @@ class Diaries:
         self.save(diary)
         return diary
 
-    def read(self, task_id: str) -> str:
+    @staticmethod
+    def _read(path: Path, missing: str) -> str:
         try:
-            fd = os.open(self._path(task_id), os.O_RDONLY | os.O_NOFOLLOW)
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         except OSError:
-            raise NotFound(f"diary not found: {task_id}") from None
+            raise NotFound(missing) from None
         with os.fdopen(fd, encoding="utf-8") as file:
             return file.read()
+
+    def read(self, task_id: str) -> str:
+        return self._read(self._path(task_id), f"diary not found: {task_id}")
+
+    def result_name(self, task_id: str) -> str:
+        return f"{check_name(task_id)}.result.json"  # в имени задачи нет точки: дневник не задеть
+
+    def save_result(self, task_id: str, result: dict[str, Any]) -> None:
+        write_private(self.root / self.result_name(task_id), result)
+
+    def load_result(self, task_id: str) -> dict[str, Any] | None:
+        """None, если удачного ответа ещё не было."""
+        try:
+            text = self._read(self.root / self.result_name(task_id), "no result")
+        except NotFound:
+            return None
+        try:
+            return json.loads(text)
+        except ValueError:
+            raise DiaryDamaged(f"result of {task_id} is not valid JSON") from None
 
     def load(self, task_id: str) -> Diary:
         return self.diary_type.parse(task_id, self.read(task_id))

@@ -1,7 +1,8 @@
 """Мок API OpenAI, Anthropic, Gemini и Google Classroom: те же пути и форматы SSE, что у настоящих.
 
 Поведение задаёт POST /_mock: {"modes": {цель: режим}}, где цель - API или секрет аккаунта.
-Режимы: ok, 429, 500, 401, 400, cut (обрыв после части текста), slow (пауза между кусками).
+Режимы: ok, 429, 500, 401, 400, cut (обрыв после части текста), slow (пауза между кусками),
+hang (запрос принят, ответа нет), length (ответ упёрся в предел токенов).
 """
 
 import asyncio
@@ -59,7 +60,9 @@ def begin(api: str, request: Request, body: dict) -> str:
     return modes.get(secret) or modes.get(api, "ok")
 
 
-def failure(api: str, mode: str, secret: str) -> JSONResponse | None:
+async def failure(api: str, mode: str, secret: str) -> JSONResponse | None:
+    if mode == "hang":
+        await asyncio.sleep(20)
     if mode not in {"429", "500", "401", "400"}:
         return None
     # Как и настоящие API, повторяет ключ в тексте ошибки: в логи он попасть не должен.
@@ -98,7 +101,7 @@ async def pieces(texts: list[str], mode: str):
 async def anthropic(request: Request):
     body = await request.json()
     mode = begin("anthropic", request, body)
-    if error := failure("anthropic", mode, calls[-1]["secret"]):
+    if error := await failure("anthropic", mode, calls[-1]["secret"]):
         return error
 
     async def events():
@@ -140,7 +143,7 @@ async def anthropic(request: Request):
 async def openai(request: Request):
     body = await request.json()
     mode = begin("openai", request, body)
-    if error := failure("openai", mode, calls[-1]["secret"]):
+    if error := await failure("openai", mode, calls[-1]["secret"]):
         return error
 
     def response(status: str, usage: dict | None = None) -> dict:
@@ -193,7 +196,7 @@ async def openai(request: Request):
 async def gemini(call: str, request: Request):
     body = await request.json()
     mode = begin("gemini", request, body)
-    if error := failure("gemini", mode, calls[-1]["secret"]):
+    if error := await failure("gemini", mode, calls[-1]["secret"]):
         return error
     system = json.dumps(body.get("systemInstruction", ""))
     texts = ["gemini ", "answer"]
@@ -209,12 +212,13 @@ async def gemini(call: str, request: Request):
             )
         if mode == "cut":
             return
+        reason = "MAX_TOKENS" if mode == "length" else "STOP"
         half = settings["tokens"] // 2
         usage = {"promptTokenCount": half, "totalTokenCount": settings["tokens"]}
         yield sse(
             None,
             {
-                "candidates": [{"content": {"role": "model", "parts": []}, "finishReason": "STOP"}],
+                "candidates": [{"content": {"role": "model", "parts": []}, "finishReason": reason}],
                 "usageMetadata": usage,
             },
         )
@@ -232,7 +236,7 @@ async def model_info(model: str, request: Request):
     elif "x-goog-api-key" in headers or headers.get("authorization") == "Bearer mock-access-token":
         api = "gemini"
     mode = begin(api, request, {"model": model})
-    if error := failure(api, mode, calls[-1]["secret"]):
+    if error := await failure(api, mode, calls[-1]["secret"]):
         return error
     if api == "anthropic":
         info = {

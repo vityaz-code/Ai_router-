@@ -55,7 +55,7 @@ study answer -d '{"subject":"maths","concept":"calcul_litteral","step_id":"ИЗ_
 
 - Прямой: `STUDY_PRONOTE_URL` (адрес страницы, заканчивается на `eleve.html` или `parent.html`), `STUDY_PRONOTE_USERNAME`, `STUDY_PRONOTE_PASSWORD`.
 - Через ENT региона: то же и `STUDY_PRONOTE_ENT` - имя функции из [списка pronotepy](https://pronotepy.readthedocs.io/en/stable/api/ent.html).
-- По QR-коду, без хранения пароля: выполни команду ниже и вставь JSON в `STUDY_PRONOTE_TOKEN` одной строкой в одинарных кавычках. В приложении этот JSON вставляется в поле «Токен из QR». Токен одноразовый, router сам сохраняет следующий в `study_state`. Если удалить этот volume, понадобится новый QR.
+- По QR-коду, без хранения пароля: выполни команду ниже и вставь JSON в `STUDY_PRONOTE_TOKEN` одной строкой в одинарных кавычках. В приложении этот JSON вставляется в поле «Токен из QR». Токен одноразовый, router сохраняет следующий в `study_state` сразу, как только PRONOTE его выдал. Имя ребёнка и PIN можно исправить без нового QR. Если удалить этот volume, понадобится новый QR.
 
 ```bash
 docker compose run --rm --no-deps router-study python -m pronotepy.create_login
@@ -97,12 +97,13 @@ docker compose run --rm --no-deps router-study python -m pronotepy.create_login
 | `status` | Значение |
 |---|---|
 | `ok` | ответил, даже если записей 0 |
+| `partial` | ответил, но прочитано не всё: что именно - в `warnings`. Прежние записи непрочитанной части остаются |
 | `auth_error` | вход отклонён или токен протух |
 | `unavailable` | не отвечает |
 | `invalid_response` | ответил неожиданно |
 | `never_synced`, `not_configured` | ещё не опрашивался, не подключён |
 
-`no_new_tasks: true` бывает, только если ответили все источники. При любом сбое там `null`, а прежние задания остаются на месте. После `auth_error` вход с теми же данными повторяется не чаще раза в час, чтобы PRONOTE не заблокировал аккаунт; `{"force":true}` это обходит.
+`no_new_tasks: true` бывает, только если все источники прочитаны полностью. При любом сбое или `partial` там `null`, а прежние задания остаются на месте. После `auth_error` вход с теми же данными повторяется не чаще раза в час, чтобы PRONOTE не заблокировал аккаунт; `{"force":true}` это обходит.
 
 **Карантин**
 
@@ -110,7 +111,7 @@ docker compose run --rm --no-deps router-study python -m pronotepy.create_login
 |---|---|
 | `unknown_subject`, `ambiguous_subject`, `subject_not_followed` | `{"id","action":"assign","subject"}`; с `"remember":true` - и для всех следующих записей с таким названием |
 | `ambiguous_duplicate` | `{"id","action":"merge","item_id"}` или `{"id","action":"separate"}` |
-| `no_due_date` (письмо без ясного срока) | `{"id","action":"due","due":"2026-10-12"}` |
+| `no_due_date` (письмо без ясного срока: «du 12/09» и недавно прошедшая дата сроком не считаются) | `{"id","action":"due","due":"2026-10-12"}` |
 | `concept_unknown` (низкая оценка, тема неясна) | `{"id","action":"concept","concept"}` |
 
 Любую запись можно убрать: `{"id","action":"discard"}`.
@@ -118,7 +119,7 @@ docker compose run --rm --no-deps router-study python -m pronotepy.create_login
 ## Адаптивный цикл
 
 1. Выбор понятия: сначала перепроверка, затем первое незакрытое. Если не закрыт prérequis, шаг будет по нему, даже когда запрошена другая тема.
-2. Gemini сверяет понятие с действующей программой (Éduscol, BO).
+2. Gemini сверяет понятие с действующей программой (Éduscol, BO). Если его там нет, упражнения не будет: ответ - `not_in_program`, прежнее задание закрывается, и две недели понятие само не предлагается. Запросить его явно можно, тогда проверка повторится.
 3. Модель готовит объяснение и упражнение, Gemini проверяет их вместе с решением. Решение ученику не отдаётся.
 4. Ответ оценивается по четырём измерениям: `terminologie`, `methode`, `transfert`, `redaction`. Gemini проверяет и оценку.
 
@@ -127,3 +128,10 @@ docker compose run --rm --no-deps router-study python -m pronotepy.create_login
 **Мосты между предметами** записываются только так: `requires: ["maths:derivation >= 0.85"]`. Читается одно число из карты мастерства, дневники другого предмета не открываются. Пока мост закрыт, ответ - `blocked` со списком нужного.
 
 Графы есть для maths, physique_chimie и francais. Это стартовый набор, а не полная программа: с текстом BO он построчно не сверен. Для нового предмета создай `skills/<предмет>/graph.yaml`, до этого `step` вернёт 404.
+
+**Граф maths.** Приведён к программе из [BO n° 14 от 2 апреля 2026](https://www.education.gouv.fr/bo) (seconde и première с rentrée 2026), но **сверь его с текстом сам**: при правке BO был недоступен, и источником были обзоры ([maths-cours.fr](https://www.maths-cours.fr/blog/nouveau-programme-maths-seconde-2026/), [hiboux.app](https://hiboux.app/blog/nouveau-programme-maths-seconde-2026), [mathlvl.fr](https://mathlvl.fr/programme-maths-premiere-spe-2026), [preparemescours.fr](https://preparemescours.fr/blog/progression-maths-premiere-2026-2027)). Проверь по пунктам:
+
+- probabilités conditionnelles и valeur absolue - в seconde;
+- trigonométrie в première ограничена кругом, функции cos и sin - в terminale;
+- чего в графе ещё нет: статистика по классам, повторение испытаний Бернулли (n ≤ 4) и другие темы première;
+- terminale остаётся на программе 2019 года до rentrée 2027.

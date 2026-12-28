@@ -4,6 +4,9 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import dev.aihub.core.Admin
 import dev.aihub.core.Department
 import dev.aihub.core.Owner
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -25,7 +28,9 @@ class TestApp : HubApp() {
         super.onCreate()
     }
 
-    override fun vaultKey(owner: Owner) = keys.getValue(owner)
+    @Volatile var keystoreFailure: Exception? = null
+    override fun vaultKey(owner: Owner) = keystoreFailure?.let { throw it } ?: keys.getValue(owner)
+    override fun forgetKeys() = Unit
     override fun now() = clock.get()
 }
 
@@ -38,7 +43,10 @@ fun tokenOf(owner: Owner) = "${owner.id}-token-".padEnd(40, 'x')
 class FakeGateway : Dispatcher() {
     val server = MockWebServer().also { it.dispatcher = this }
     val url get() = "http://127.0.0.1:${server.port}"
-    val replies = mutableMapOf<String, String>()
+    val replies = ConcurrentHashMap<String, String>()
+    val failures = ConcurrentHashMap<String, Int>() // запрос -> код ошибки
+    /** Ответы на POST ждут, пока их не отпустят. */
+    @Volatile var hold: CountDownLatch? = null
 
     init {
         fun provider(status: String, vararg accounts: String): String {
@@ -124,6 +132,8 @@ data: [DONE]
         if (request.target.startsWith("/v1/admin/") && request.headers["Authorization"] != "Bearer ${tokenOf(Admin)}") {
             return reply("""{"detail":"department tokens cannot manage connections"}""", 403)
         }
+        if (request.method == "POST") hold?.await(20, TimeUnit.SECONDS)
+        failures["${request.method} ${request.target}"]?.let { return reply("""{"detail":"failure"}""", it) }
         val body = replies["${request.method} ${request.target}"] ?: return reply("""{"detail":"not found"}""", 404)
         return reply(body)
     }

@@ -314,6 +314,73 @@ async def test_files_are_written_only_on_request(coding, mock):
     assert list(hub.project.iterdir()) == []
 
 
+async def test_full_result_survives_a_lost_response(coding, mock):
+    hub = coding()
+    mock.set(answer=ANSWER)
+    sent = (await hub.task(task_id="t1", goal="x", run_id="run-1")).json()
+    file = hub.diaries / "t1.result.json"
+    assert file.stat().st_mode & 0o777 == 0o600
+    hub = coding()  # router перезапущен, телефон ответа не получил
+    state = (await hub.client.get("/tasks/t1")).json()
+    assert state == {"task_id": "t1", "running": False, "result": sent}
+    assert state["result"]["run_id"] == "run-1"
+    assert state["result"]["changes"][0]["content"] == "VALUE = 1\n"
+    done = hub.diary().get("done")
+    assert "Не применено: apply=false" in done and "t1.result.json" in done
+    assert (await hub.client.get("/diaries")).json()["diaries"] == ["t1"]
+
+    # Неудачный запуск и подготовка прежний результат не стирают
+    mock.set({"anthropic": "429", "openai": "429"})
+    assert (await hub.task(task_id="t1", run_id="run-2")).status_code == 503
+    await hub.task(task_id="t1", execute=False)
+    assert (await hub.client.get("/tasks/t1")).json()["result"] == sent
+
+
+async def test_long_summary_does_not_hide_that_files_are_not_written(coding, mock):
+    hub = coding()
+    mock.set(answer=ANSWER.replace("Добавлен кэш", "x" * 9000))
+    await hub.task(task_id="t1", goal="x")
+    assert "Не применено: apply=false" in hub.diary().get("done")
+
+
+async def test_task_result_access(coding, mock):
+    hub = coding()
+    for path in ("missing", "a.b", "..%2Fx", "t1.result"):
+        assert (await hub.client.get(f"/tasks/{path}")).status_code in {400, 404}, path
+    await hub.task(task_id="t1", goal="x", execute=False)
+    assert (await hub.client.get("/tasks/t1")).json()["result"] is None
+    response = await hub.client.get("/tasks/t1", headers={"X-Department": "study"})
+    assert response.status_code == 403
+    secret = hub.project.parent / "project-b" / "secret.txt"
+    (hub.diaries / "t1.result.json").symlink_to(secret)
+    assert "SECRET-B" not in (await hub.client.get("/tasks/t1")).text
+
+
+async def test_running_task_is_visible(coding, mock):
+    hub = coding()
+    mock.set({"anthropic": "slow"})
+    task = asyncio.create_task(hub.task(task_id="t1", goal="x"))
+    for _ in range(50):
+        await asyncio.sleep(0.05)
+        state = await hub.client.get("/tasks/t1")
+        if state.status_code == 200:
+            break
+    assert state.json() == {"task_id": "t1", "running": True, "result": None}
+    await task
+    assert (await hub.client.get("/tasks/t1")).json()["running"] is False
+
+
+async def test_truncated_dependency_check_is_unverified(coding, mock):
+    hub = coding()
+    mock.set({"gemini": "length"})
+    result = (await hub.task(task_id="t1", goal="x")).json()
+    assert result["dependencies"]["reason"] == "incomplete"
+    assert result["verification"] == "[UNVERIFIED]"
+    assert "[UNVERIFIED] зависимости проверены не полностью (incomplete)" in hub.diary().get(
+        "facts"
+    )
+
+
 async def test_diary_carries_context_from_claude_to_codex(coding, mock):
     hub = coding()
     mock.set(answer=ANSWER, facts="FACTS: CHECKED\n- [OK] redis-py 7 существует")

@@ -22,6 +22,8 @@ import dev.aihub.core.Field
 import dev.aihub.core.Form
 import dev.aihub.core.Graded
 import dev.aihub.core.HistoryEntry
+import dev.aihub.core.KeyUnavailable
+import dev.aihub.core.PendingTask
 import dev.aihub.core.Provider
 import dev.aihub.core.ProviderStatus
 import dev.aihub.core.QuarantineEntry
@@ -40,13 +42,24 @@ import dev.aihub.core.toMarkdown
 import java.io.IOException
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Дневник, открытый для чтения. */
 data class OpenDiary(val id: String, val title: String, val text: String)
+
+/** Для чтения при создании моделей: сбой Keystore не должен ронять запуск. */
+private fun <T> ifKeyWorks(read: () -> T?): T? = try {
+    read()
+} catch (_: KeyUnavailable) {
+    null
+}
 
 /** Один запрос за раз, ошибка - текстом. Запись на диск и разбор ответов - вне главного потока. */
 abstract class Model(protected val app: HubApp) {
@@ -54,11 +67,19 @@ abstract class Model(protected val app: HubApp) {
         private set
     var error by mutableStateOf<String?>(null)
 
+    private var job: Job? = null
+
+    /** Отменяет запрос и ждёт, пока он допишет своё. Вызывать из главного потока. */
+    suspend fun stop() {
+        job?.cancelAndJoin()
+        busy = null // отменённая до старта корутина сюда сама не дошла бы
+    }
+
     protected fun run(label: String, block: suspend () -> Unit) {
-        if (busy != null) return
+        if (busy != null || app.wiping) return
         busy = label
         error = null
-        app.scope.launch {
+        job = app.scope.launch {
             try {
                 withContext(Dispatchers.IO) { block() }
             } catch (e: CancellationException) {
@@ -85,6 +106,9 @@ class ConnectionModel(app: HubApp) : Model(app) {
     var endpoint by mutableStateOf(app.storage.endpoint?.toString().orEmpty())
     /** Только что введённые токены. Сохранённые на экран не возвращаются. */
     val typed = mutableStateMapOf<Department, String>()
+    /** Токены могут быть на месте, но прочитать их сейчас нельзя. */
+    var keysUnavailable by mutableStateOf(false)
+        private set
     var saved by mutableStateOf(savedTokens())
         private set
     var health by mutableStateOf<Check?>(null)
@@ -97,20 +121,44 @@ class ConnectionModel(app: HubApp) : Model(app) {
     /** Состояние Compose, а не чтение с диска: от него зависит доступность вкладок. */
     val ready get() = hasEndpoint && saved.isNotEmpty()
 
-    private fun savedTokens() = Department.entries.filter { app.storage.token(it) != null }.toSet()
+    private fun savedTokens(): Set<Department> {
+        var failed = false
+        val found = Department.entries.filter {
+            try {
+                app.storage.token(it) != null
+            } catch (_: KeyUnavailable) {
+                failed = true
+                false
+            }
+        }
+        keysUnavailable = failed
+        return found.toSet()
+    }
 
-    fun saveAndCheck() = run("Проверяю подключение") {
+    fun readKeysAgain() {
+        saved = savedTokens()
+    }
+
+    /** Экран закрыт: недописанные токены не остаются в памяти. */
+    fun forgetInput() = typed.clear()
+
+    fun saveAndCheck() {
+        val entered = typed.toMap() // уйти с экрана можно и до начала проверки
+        run("Проверяю подключение") { saveAndCheck(entered) }
+    }
+
+    private suspend fun saveAndCheck(entered: Map<Department, String>) {
         health = null
         checks.clear()
         val parsed = Endpoint.parse(endpoint)
-        val fresh = typed.filterValues { it.isNotBlank() }.mapValues { (department, text) ->
+        val fresh = entered.filterValues { it.isNotBlank() }.mapValues { (department, text) ->
             try {
                 Token.parse(text)
             } catch (e: IllegalArgumentException) {
                 throw IllegalArgumentException("${department.title}: ${e.message}")
             }
         }
-        val all = Department.entries.mapNotNull { d -> (fresh[d] ?: app.storage.token(d))?.let { d to it } }.toMap()
+        val all = Department.entries.mapNotNull { d -> (fresh[d] ?: ifKeyWorks { app.storage.token(d) })?.let { d to it } }.toMap()
         require(all.isNotEmpty()) { "Введи токен хотя бы одного отдела" }
         require(all.values.map { it.value }.toSet().size == all.size) { "Токены отделов должны быть разными" }
 
@@ -128,10 +176,10 @@ class ConnectionModel(app: HubApp) : Model(app) {
             health = Check(true, "Gateway отвечает")
         } catch (e: IllegalStateException) {
             health = Check(false, e.message!!)
-            return@run
+            return
         } catch (e: IOException) {
             health = Check(false, describe(e))
-            return@run
+            return
         }
         for ((department, token) in all) {
             checks[department] = try {
@@ -145,7 +193,23 @@ class ConnectionModel(app: HubApp) : Model(app) {
     }
 
     fun wipe() = run("Стираю данные") {
+        val models = listOf(app.accounts, app.coding, app.study, app.daily)
+        try {
+            // Сначала останавливаются все отделы: иначе ответ, пришедший позже, снова лёг бы на диск.
+            withContext(Dispatchers.Main) {
+                app.wiping = true
+                models.forEach { it.stop() }
+            }
+            erase()
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main) { app.wiping = false }
+        }
+    }
+
+    private fun erase() {
         app.storage.wipe()
+        runCatching { app.forgetKeys() } // данных уже нет, поэтому сбой Keystore не страшен
+        keysUnavailable = false
         hasEndpoint = false
         endpoint = ""
         typed.clear()
@@ -162,7 +226,7 @@ class ConnectionModel(app: HubApp) : Model(app) {
 /** Подключения сервера: ключи моделей и школьные входы. Введённое хранится только в памяти до отправки. */
 class AccountsModel(app: HubApp) : Model(app) {
     var typedToken by mutableStateOf("")
-    var hasToken by mutableStateOf(app.storage.token(Admin) != null)
+    var hasToken by mutableStateOf(ifKeyWorks { app.storage.token(Admin) } != null)
         private set
     var connections by mutableStateOf<Connections?>(null)
         private set
@@ -195,7 +259,7 @@ class AccountsModel(app: HubApp) : Model(app) {
     /** Токен сохраняется, только если gateway его принял. */
     fun saveToken() = act(null, "Проверяю ADMIN_TOKEN") {
         val token = Token.parse(typedToken)
-        require(Department.entries.none { app.storage.token(it)?.value == token.value }) {
+        require(Department.entries.none { ifKeyWorks { app.storage.token(it) }?.value == token.value }) {
             "Это токен отдела. ADMIN_TOKEN - отдельный, из .env на сервере"
         }
         connections = api(token).connections()
@@ -269,6 +333,12 @@ class CodingModel(app: HubApp) : Model(app) {
     var execute by mutableStateOf(true)
     var apply by mutableStateOf(false)
 
+    /** Задача, ответ на которую не дошёл: его ещё можно забрать с сервера. */
+    var pending by mutableStateOf(
+        ifKeyWorks { app.storage.coding.get(PENDING) }?.let { ApiJson.decodeFromString<PendingTask>(it) },
+    )
+        private set
+
     private fun api() = connected(Department.CODING, ::CodingApi)
 
     fun refresh() = run("Загружаю проекты") { load() }
@@ -309,26 +379,63 @@ class CodingModel(app: HubApp) : Model(app) {
             files = files.lines().map(String::trim).filter(String::isNotEmpty),
             execute = execute,
             apply = execute && apply,
+            runId = UUID.randomUUID().toString(),
         )
+        val since = app.storage.coding.generation
+        setPending(PendingTask(id, request.runId!!, text), since)
         val done = try {
             api().runTask(request)
         } catch (e: ApiException) {
             // Дневник сервер создаёт до вызова моделей, поэтому он мог уже появиться.
-            if (e.status !in setOf(502, 503, 504)) throw e
+            if (e.status !in setOf(502, 503, 504)) {
+                setPending(null, since)
+                throw e
+            }
             throw interrupted(id, e)
         } catch (e: IOException) {
             throw interrupted(id, e)
         }
+        accept(done, text, since)
+    }
+
+    private suspend fun accept(done: TaskResult, text: String, since: Int) {
         result = done
-        app.storage.coding.remember("${done.project}: ${text.ifEmpty { done.taskId }.take(80)}", done.toMarkdown())
-        instructions = ""
+        app.storage.coding.remember("${done.project}: ${text.ifEmpty { done.taskId }.take(80)}", done.toMarkdown(), since)
+        setPending(null, since)
+        if (instructions.trim() == text) instructions = ""
         continued = done.taskId
         load()
     }
 
+    private fun setPending(task: PendingTask?, since: Int) {
+        app.storage.coding.put(PENDING, task?.let { ApiJson.encodeToString(it) }, since)
+        pending = task
+    }
+
     private fun interrupted(id: String, cause: IOException) = IllegalArgumentException(
-        "${describe(cause)}\nЕсли сервер успел принять задачу, её ход записан в дневнике $id.", cause,
+        "${describe(cause)}\nЕсли сервер успел принять задачу, он её доделает, а её ход записан в дневнике $id.", cause,
     )
+
+    /** Сервер хранит последний полный ответ, поэтому код не пропадает вместе со связью. */
+    fun takeResult() = run("Забираю результат") {
+        val task = pending ?: return@run
+        val since = app.storage.coding.generation
+        val state = api().task(task.taskId)
+        val done = state?.result?.takeIf { it.runId == task.runId }
+        if (done != null) return@run accept(done, task.text, since)
+        require(state?.running != true) { "Задача ещё выполняется. Повтори через минуту." }
+        setPending(null, since)
+        throw IllegalArgumentException(
+            if (state == null) "Сервер эту задачу не получил. Запусти её ещё раз."
+            else "Задача завершилась без ответа. Подробности в дневнике ${task.taskId}.",
+        )
+    }
+
+    /** Последний полный ответ по задаче из дневника, с содержимым файлов. */
+    fun openResult(id: String) = run("Загружаю результат") {
+        result = requireNotNull(api().task(id)?.result) { "Полного ответа по этой задаче на сервере нет" }
+        diary = null
+    }
 
     fun startNew() {
         continued = null
@@ -350,9 +457,11 @@ class CodingModel(app: HubApp) : Model(app) {
         projects = null; diaries = emptyList(); history = emptyList(); diary = null; project = null
         startNew()
         files = ""
+        pending = null
     }
 
     private companion object {
+        const val PENDING = "pending"
         val TASK_ID: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
     }
 }
@@ -373,7 +482,7 @@ class StudyModel(app: HubApp) : Model(app) {
         private set
     var quarantine by mutableStateOf<List<QuarantineEntry>>(emptyList())
         private set
-    var step by mutableStateOf(app.storage.study.get(STEP)?.let { ApiJson.decodeFromString<Step>(it) })
+    var step by mutableStateOf(storedStep())
         private set
     var answer by mutableStateOf("")
     var graded by mutableStateOf<Graded?>(null)
@@ -384,9 +493,12 @@ class StudyModel(app: HubApp) : Model(app) {
 
     val subject get() = subjects?.find { it.id == subjectId }
 
+    private fun storedStep() = ifKeyWorks { app.storage.study.get(STEP) }?.let { ApiJson.decodeFromString<Step>(it) }
+
     private fun api() = connected(Department.STUDY, ::StudyApi)
 
     fun refresh() = run("Загружаю предметы") {
+        if (step == null) step = storedStep() // при запуске Keystore мог не ответить
         history = app.storage.study.history()
         val api = api()
         loadSubjects(api)
@@ -420,9 +532,13 @@ class StudyModel(app: HubApp) : Model(app) {
 
     fun nextStep(subject: String, concept: String?) = run("Готовлю шаг. Это может занять пару минут") {
         val api = api()
+        val since = app.storage.study.generation
         val next = api.step(subject, concept)
-        setCurrent(next)
-        if (next.status == "step") remember("${next.name}: exercice", next.toMarkdown())
+        setCurrent(next, since)
+        when (next.status) {
+            "step" -> remember("${next.name}: exercice", next.toMarkdown(), since)
+            "not_in_program" -> remember("${next.name}: hors programme", next.toMarkdown(), since)
+        }
         loadSubjects(api)
     }
 
@@ -431,17 +547,18 @@ class StudyModel(app: HubApp) : Model(app) {
         val text = answer.trim()
         require(text.isNotEmpty()) { "Напиши ответ" }
         val api = api()
+        val since = app.storage.study.generation
         val result = try {
             api.answer(current, text)
         } catch (e: ApiException) {
             // Вопрос уже закрыт: ответ учтён раньше или запрошен другой шаг.
-            if (e.status == 409 && "not pending" in e.detail) app.storage.study.put(STEP, null)
+            if (e.status == 409 && "not pending" in e.detail) app.storage.study.put(STEP, null, since)
             throw e
         }
         graded = result
-        remember("${current.name}: réponse", "$text\n\n${result.toMarkdown()}")
+        remember("${current.name}: réponse", "$text\n\n${result.toMarkdown()}", since)
         if (result.status == "graded") {
-            app.storage.study.put(STEP, null)
+            app.storage.study.put(STEP, null, since)
             answer = ""
         }
         loadSubjects(api)
@@ -459,15 +576,15 @@ class StudyModel(app: HubApp) : Model(app) {
         answer = ""
     }
 
-    private fun setCurrent(next: Step) {
-        app.storage.study.put(STEP, ApiJson.encodeToString(next))
+    private fun setCurrent(next: Step, since: Int) {
+        app.storage.study.put(STEP, ApiJson.encodeToString(next), since)
         step = next
         graded = null
         answer = ""
     }
 
-    private fun remember(title: String, text: String) {
-        app.storage.study.remember(title, text)
+    private fun remember(title: String, text: String, since: Int) {
+        app.storage.study.remember(title, text, since)
         history = app.storage.study.history()
     }
 
@@ -494,10 +611,19 @@ class DailyModel(app: HubApp) : Model(app) {
     var attachment by mutableStateOf<Attachment?>(null)
         private set
     var factCheck by mutableStateOf(false)
+    /** Запрос с историей не поместился в квоту, а один вопрос ещё может поместиться. */
+    var offerWithoutHistory by mutableStateOf(false)
+        private set
 
     /** Удаляет просроченное с диска и с экрана. */
+    @Synchronized
     fun reload() {
-        messages = app.storage.daily.messages()
+        try {
+            messages = app.storage.daily.messages()
+            if (error == KeyUnavailable.TEXT) error = null
+        } catch (e: KeyUnavailable) {
+            error = describe(e)
+        }
     }
 
     fun refresh() {
@@ -517,20 +643,29 @@ class DailyModel(app: HubApp) : Model(app) {
         attachment = null
     }
 
-    fun send() {
+    fun send(history: Boolean = true) {
         val text = draft.trim()
         if (text.isEmpty() || busy != null) return
+        offerWithoutHistory = false
         run("Отвечаю") {
             val api = connected(Department.DAILY, ::DailyApi)
             val file = attachment
             draft = ""
             attachment = null
             partial = ""
+            val hadHistory = messages.any { !it.value.failed }
             try {
-                chat.send(api, text, file, factCheck) {
+                chat.send(api, text, file, factCheck, history, api::freeTokens) {
                     if (it.isEmpty()) reload() // вопрос сохранён, ответа ещё нет
                     partial = it
                 }
+            } catch (e: ApiException) {
+                if (e.status == 429) { // вопрос возвращается в поле ввода
+                    draft = listOf(text, draft).filter(String::isNotBlank).joinToString("\n\n")
+                    attachment = attachment ?: file
+                    offerWithoutHistory = history && hadHistory
+                }
+                throw e
             } finally {
                 reload()
                 partial = null
@@ -543,7 +678,8 @@ class DailyModel(app: HubApp) : Model(app) {
         reload()
     }
 
+    @Synchronized
     fun forget() {
-        messages = emptyList(); partial = null; draft = ""; attachment = null
+        messages = emptyList(); partial = null; draft = ""; attachment = null; offerWithoutHistory = false
     }
 }

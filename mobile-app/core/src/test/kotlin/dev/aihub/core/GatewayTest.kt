@@ -122,7 +122,8 @@ class GatewayTest {
         reply(sse(text("да"), finish, "[DONE]"))
         send("ещё")
         val second = server.takeRequest().body!!.utf8()
-        assertTrue("Привет" in second && "СОДЕРЖИМОЕ" in second)
+        assertTrue("Привет" in second && "был приложен файл" in second && "a.txt" in second)
+        assertFalse("СОДЕРЖИМОЕ" in second) // файл оплачивается один раз
 
         // Через сутки в запрос не попадает ничего старого
         phone.now += DAY + 1000
@@ -147,10 +148,10 @@ class GatewayTest {
         reply(sse(text("ло"))) // соединение закрылось без [DONE]
         assertTrue(error { chat.send(api, "b", null, false) {} } is IncompleteAnswer)
         reply("""{"detail":"quota"}""", 429)
-        assertTrue("квота" in describe(error { chat.send(api, "c", null, false) {} }))
+        assertTrue("квоты" in describe(error { chat.send(api, "c", null, false) {} }))
 
         val messages = phone.storage.daily.messages().map { it.value }
-        assertEquals(listOf("a", "нача", "b", "ло", "c"), messages.map { it.text })
+        assertEquals(listOf("a", "нача", "b", "ло"), messages.map { it.text })
         assertTrue(messages.all { it.failed })
         repeat(3) { server.takeRequest() }
         reply(sse(text("ок"), finish, "[DONE]"))
@@ -161,10 +162,46 @@ class GatewayTest {
 
     @Test
     fun `old messages are dropped when the request is too large`() {
-        repeat(3) { phone.storage.daily.add(DailyMessage(Author.USER, "$it" + "x".repeat(150_000))) }
-        assertEquals(listOf('1', '2'), chat.context().map { it.content.first() })
-        phone.storage.daily.add(DailyMessage(Author.USER, "x".repeat(500_000)))
-        assertTrue("длинное" in describe(error { chat.context() }))
+        val last = (0..2).map { phone.storage.daily.add(DailyMessage(Author.USER, "$it" + "x".repeat(150_000))) }.last()
+        assertEquals(listOf('1', '2'), chat.context(last).map { it.content.first() })
+        val long = phone.storage.daily.add(DailyMessage(Author.USER, "x".repeat(500_000)))
+        assertTrue("длинное" in describe(error { chat.context(long) }))
+    }
+
+    @Test
+    fun `history fits the rest of the quota`() {
+        val last = (0..3).map { phone.storage.daily.add(DailyMessage(Author.USER, "$it" + "x".repeat(29_999))) }.last()
+        fun kept(free: Long, check: Boolean = false) = chat.context(last, check, free).map { it.content.first() }.joinToString("")
+        assertEquals("0123", kept(45_000))
+        assertEquals("23", kept(25_000 + 1000)) // вопрос 10 000, ответ 4000, промпт 1000, ещё 11 000
+        assertEquals("3", kept(26_000, check = true)) // место нужно проверке
+        assertEquals("3", kept(-5)) // остатка нет: решает сервер, вопрос всё равно уходит
+    }
+
+    @Test
+    fun `history can be left out`() {
+        phone.storage.daily.add(DailyMessage(Author.USER, "old"))
+        reply(sse(text("да"), finish, "[DONE]"))
+        runBlocking { chat.send(api, "new", null, false, history = false, free = { error("not needed") }) {} }
+        assertEquals("""{"stream":true,"messages":[{"role":"user","content":"new"}]}""", server.takeRequest().body!!.utf8())
+    }
+
+    @Test
+    fun `free quota is optional`() = runBlocking {
+        reply("""{"department":"daily","share_tokens":100,"used_tokens":30}""")
+        reply("""{"detail":"x"}""", 502)
+        assertEquals(70L, api.freeTokens())
+        assertEquals(null, api.freeTokens())
+    }
+
+    @Test
+    fun `task state`() = runBlocking {
+        val coding = CodingApi(endpoint, token(Department.CODING))
+        reply("""{"task_id":"t","running":true,"result":null}""")
+        reply("""{"detail":"task not found: t"}""", 404)
+        assertEquals(TaskState(true), coding.task("t"))
+        assertEquals("/v1/coding/tasks/t", server.takeRequest().target)
+        assertEquals(null, coding.task("t"))
     }
 
     @Test

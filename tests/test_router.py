@@ -4,6 +4,8 @@ import asyncio
 import json
 import logging
 
+import app as router_app
+import dispatch
 import httpx
 import pytest
 from app import create_app
@@ -265,6 +267,25 @@ async def test_check_results(make_router, mock):
     assert UNVERIFIED in content(response)
 
 
+async def test_truncated_check_is_not_a_verdict(make_router, mock):
+    router = make_router("coding")
+    mock.set({"gemini": "length"})
+    body = (await router.ask()).json()
+    assert body["fact_check"]["reason"] == "incomplete"
+    assert content_of(body).endswith(INCONCLUSIVE)
+    # Найденные ошибки действительны, даже если их список оборван
+    mock.set({"gemini": "length"}, verdict="VERDICT: ISSUES\n- ошибка")
+    assert (await router.ask()).json()["fact_check"]["status"] == "disputed"
+    mock.set({"gemini": "length"})
+    body = (await router.ask("fact_check")).json()
+    assert body["fact_check"]["status"] == "unverified"
+    assert body["choices"][0]["finish_reason"] == "length"
+
+
+def content_of(body):
+    return body["choices"][0]["message"]["content"]
+
+
 async def test_daily_check_is_optional(make_router, mock):
     router = make_router("daily")
     assert (await router.ask()).headers["x-fact-check"] == "skipped"
@@ -297,6 +318,43 @@ async def test_stream_format(make_router):
     assert chunks[-1]["choices"] == []
     assert chunks[-1]["usage"]["total_tokens"] == 200  # ответ и проверка
     assert len({c["id"] for c in chunks}) == 1
+
+
+async def test_silent_provider_is_replaced_in_a_stream(make_router, mock, monkeypatch):
+    monkeypatch.setattr(dispatch, "FIRST_EVENT_TIMEOUT", 0.3)
+    router = make_router("daily")
+    mock.set({"openai": "hang"})
+    response = await asyncio.wait_for(router.ask(stream=True), 5)
+    assert {c["model"] for c in parse_sse(response)} == {"gemini-flash"}
+    assert mock.apis() == ["openai", "gemini"]  # молчащего второй раз не спрашивают
+    assert router.state.reserved() == 0
+
+
+async def test_stream_opens_while_the_last_provider_is_silent(make_router, mock, monkeypatch):
+    """Заменить некем: ждём дальше, но телефон получает keepalive, а не тишину."""
+    monkeypatch.setattr(dispatch, "FIRST_EVENT_TIMEOUT", 0.2)
+    monkeypatch.setattr(router_app, "KEEPALIVE_SECONDS", 0.2)
+    router = make_router("daily")
+    mock.set({"openai": "500", "gemini": "500", "anthropic": "hang"})
+    lines = []
+
+    async def read():
+        await router.ask(stream=True)
+
+    task = asyncio.create_task(read())
+    original = router_app.sse
+
+    async def spy(*args):
+        async for line in original(*args):
+            lines.append(line)
+            yield line
+
+    monkeypatch.setattr(router_app, "sse", spy)
+    await asyncio.sleep(3)
+    assert not task.done()
+    assert lines[0] == ": started\n\n" and ": keepalive\n\n" in lines
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_break_in_the_middle(make_router, mock):

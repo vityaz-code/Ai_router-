@@ -30,6 +30,18 @@ class ReportsTest {
     }
 
     @Test
+    fun `concept outside the program is a warning, not an exercise`() {
+        val step = ApiJson.decodeFromString<Step>(
+            """{"status":"not_in_program","subject":"maths","concept":"x","name":"X","step_id":null,
+            "program_check":{"status":"none","reason":null,"facts":null},"verification":"skipped"}""",
+        )
+        assertTrue(NOT_IN_PROGRAM in step.toMarkdown())
+        val cut = Step("step", "maths", question = "Q", programCheck = Facts("unverified", "incomplete"), verification = "[UNVERIFIED]")
+        assertTrue("программа не сверена: incomplete" in cut.toMarkdown())
+        assertFalse(NOT_IN_PROGRAM in cut.toMarkdown())
+    }
+
+    @Test
     fun durations() {
         assertEquals("24 ч 00 мин", duration(DAY))
         assertEquals("1 мин", duration(1))

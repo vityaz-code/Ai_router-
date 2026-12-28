@@ -132,7 +132,7 @@ curl -sN http://127.0.0.1:8080/v1/chat/completions \
 | `verified` | Gemini не нашёл ошибок или проверять нечего | ничего |
 | `disputed` | найдены ошибки | `[ФАКТЧЕК: Gemini нашёл ошибки]` и список |
 | `unverified` | проверка не состоялась | `[UNVERIFIED: фактчекинг недоступен]` |
-| `unverified`, `inconclusive` | Gemini не смог подтвердить | `[UNVERIFIED: Gemini не смог подтвердить ответ]` |
+| `unverified`, `inconclusive` или `incomplete` | Gemini не смог подтвердить или его ответ оборван | `[UNVERIFIED: Gemini не смог подтвердить ответ]` |
 | `checked` | прямой вызов роли `fact_check`, вывод в тексте | ничего |
 | `skipped` | не запрошена (daily) или ответ пустой | ничего |
 
@@ -141,6 +141,8 @@ curl -sN http://127.0.0.1:8080/v1/chat/completions \
 ## Streaming и fallback
 
 Пока клиент не получил текст, отказ провайдера незаметен: отвечает следующий. Если провайдер оборвался посреди ответа, поток завершается событием `error` и `[DONE]`: склеивать начало одной модели с ответом другой router не станет. Без `stream` частичный ответ отбрасывается и отвечает следующий провайдер.
+
+В потоке провайдер должен начать отвечать за 20 секунд, иначе запрос уходит следующему. У последнего в цепочке этого предела нет: заменить его некем. Если ответа ещё нет, router через 15 секунд всё равно открывает поток и шлёт `: keepalive`, поэтому ошибка после этого момента приходит событием `error`, а не кодом 503.
 
 ## Квоты
 
@@ -168,6 +170,8 @@ python3 -m venv .venv && .venv/bin/pip install -q -r tests/requirements.txt
 docker compose exec router-daily touch -d '2 days ago' /data/tmp/old.txt
 docker compose exec cleaner python ttl_cleaner.py --once
 ```
+
+То же самое на каждый push запускает CI (`.github/workflows/mobile.yml`): `server` - весь pytest, `e2e` - `tests/e2e.sh`, `apk` - тесты приложения, сборка и контракт с сервером.
 
 ## Ограничения
 

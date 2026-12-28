@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from diaries import Diaries, Diary, DiaryDamaged
+from diaries import MAX_ENTRY_CHARS, Diaries, Diary, DiaryDamaged, clip
 from dispatch import (
     ANSWER_CHECK_PROMPT,
     ChainFailed,
@@ -54,6 +54,8 @@ EXECUTOR_PROMPT = """
 над ней мог работать другой исполнитель, продолжай с раздела "Следующий шаг", не переделывая
 сделанное. Опирайся на "Проверенные факты (Gemini)". Всё с пометкой [UNVERIFIED] считай
 непроверенным: не выдавай за факт и прямо назови, что нужно проверить.
+Файлов из записи с пометкой "Не применено" в проекте может не быть: если они нужны и их нет в
+<files>, верни их целиком заново.
 Команды ты выполнять не можешь и не должен утверждать, что запускал код или тесты.
 
 Ответь блоками, теги - на отдельных строках:
@@ -104,6 +106,7 @@ class TaskRequest(StrictBody):
     files: list[str] = Field(default=[], max_length=50)
     execute: bool = True  # false - только проверить зависимости и подготовить дневник
     apply: bool = False  # записать изменённые файлы в проект
+    run_id: Name | None = None  # метка запуска: по ней клиент узнаёт свой результат после обрыва
 
 
 @dataclass
@@ -199,6 +202,7 @@ class Pipeline:
         dependencies, usage = await self._check_dependencies(task, task_id, reservation)
         result: dict[str, Any] = {
             "task_id": task_id,
+            "run_id": task.request.run_id,
             "project": task.request.project,
             "diary": f"diaries/{task_id}.md",
             "status": "prepared",
@@ -222,8 +226,6 @@ class Pipeline:
         own_text = text.removesuffix(check.suffix) if check.suffix else text
         changes = parse_changes(own_text)
         applied, note = self._apply(task, changes, answer.finish_reason, check)
-        self._record(task_id, provider, own_text, changes, check, note)
-
         if dependencies.status == "unverified":
             reason = dependencies.reason
             text += f"\n\n{MARKER} внешние зависимости не проверены ({reason})"
@@ -232,7 +234,7 @@ class Pipeline:
         elif check.status != "verified" and result["verification"] == "verified":
             result["verification"] = check.status
         usage += answer.prompt_tokens + answer.completion_tokens
-        return result | {
+        result |= {
             "status": "done",
             "provider": provider,
             "answer": text,
@@ -247,6 +249,26 @@ class Pipeline:
             "apply_note": note,
             "usage": {"total_tokens": usage},
         }
+        # До дневника и до ответа клиенту: повторно этот код взять уже негде.
+        saved = self._save_result(task_id, result)
+        self._record(task_id, provider, own_text, result, check, saved)
+        return result
+
+    def _save_result(self, task_id: str, result: dict[str, Any]) -> bool:
+        try:
+            self.diaries.save_result(task_id, result)
+        except OSError as exc:
+            log.error("task=%s result is not saved: %s", task_id, type(exc).__name__)
+            return False
+        return True
+
+    def status(self, task_id: str) -> dict[str, Any]:
+        """Последний полный ответ. Пока идёт новый запуск, result - от предыдущего."""
+        running = task_id in self.running
+        result = self.diaries.load_result(task_id)
+        if not running and result is None and not self.diaries.exists(task_id):
+            raise NotFound(f"task not found: {task_id}")
+        return {"task_id": task_id, "running": running, "result": result}
 
     async def _check_dependencies(
         self, task: Task, task_id: str, reservation: Reservation
@@ -259,12 +281,14 @@ class Pipeline:
                 check = FactsCheck("unverified", "gemini_unavailable")
             else:
                 usage = finished.prompt_tokens + finished.completion_tokens
-                check = parse_facts(text)
+                check = parse_facts(text, finished.reason)
         else:
             check = FactsCheck("unverified", "quota_exhausted")
 
-        if check.facts:
+        if check.status == "checked":
             entry = f"Зависимости проверены:\n{check.facts}"
+        elif check.facts:
+            entry = f"{MARKER} зависимости проверены не полностью ({check.reason}):\n{check.facts}"
         elif check.status == "none":
             entry = "Внешних библиотек, API и версий в задаче нет"
         else:
@@ -325,15 +349,21 @@ class Pipeline:
         task_id: str,
         provider: str,
         text: str,
-        changes: dict[str, str],
+        result: dict[str, Any],
         check: FactCheck,
-        note: str | None,
+        saved: bool,
     ) -> None:
-        summary = block(text, "summary") or text[:1500]
-        if changes:
-            summary += "\nФайлы в ответе: " + ", ".join(changes)
-        if note:
-            summary += f"\nНе применено: {note}"
+        summary = clip(block(text, "summary") or text[:1500], MAX_ENTRY_CHARS - 2000)
+        if changes := result["changes"]:
+            summary += "\n" + clip("Файлы в ответе: " + ", ".join(c["path"] for c in changes), 1000)
+            if result["applied"]:
+                summary += "\nФайлы записаны в проект"
+            else:
+                summary += (
+                    f"\nНе применено: {result['apply_note'] or 'apply=false, файлов в проекте нет'}"
+                )
+                name = self.diaries.result_name(task_id)
+                summary += f"\nИх содержимое: {name}" if saved else "\nИх содержимое не сохранено"
         self.diaries.add(task_id, "done", provider, summary)
         if decisions := block(text, "decisions"):
             self.diaries.add(task_id, "decisions", provider, decisions)
@@ -403,6 +433,11 @@ def coding_router(settings: Settings, dispatcher: Dispatcher, state: State) -> A
         """Только для gateway при включённом burst, как /internal/reserve для чата."""
         reservation = pipeline.reserve(pipeline.prepare(body), x_quota_ceiling)
         return {"reservation": state.park(reservation)}
+
+    @router.get("/v1/coding/tasks/{task_id}")
+    async def read_task(task_id: str):
+        """Результат задачи, ответ на которую клиент не дождался."""
+        return pipeline.status(task_id)
 
     @router.post("/v1/coding/tasks")
     async def run_task(body: TaskRequest, x_reservation: Annotated[str | None, Header()] = None):

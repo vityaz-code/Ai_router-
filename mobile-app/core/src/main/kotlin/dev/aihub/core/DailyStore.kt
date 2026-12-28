@@ -26,7 +26,16 @@ data class Stored<T>(val id: String, val createdAt: Long, val value: T) {
 class DailyStore(private val vault: Vault, private val clock: () -> Long) {
     private var lastCreated = 0L
 
-    /** Вложение получает тот же срок, что и сообщение. */
+    /** Растёт при каждой очистке, см. WorkStore.generation. */
+    @Volatile
+    var generation = 0
+        private set
+
+    /** Вложение получает тот же срок, что и сообщение. null, если данные с тех пор стёрты. */
+    @Synchronized
+    fun add(message: DailyMessage, attachmentText: String? = null, since: Int): Stored<DailyMessage>? =
+        if (since == generation) add(message, attachmentText) else null
+
     @Synchronized
     fun add(message: DailyMessage, attachmentText: String? = null): Stored<DailyMessage> {
         val now = maxOf(clock(), if (lastCreated - clock() in 0..999) lastCreated + 1 else 0)
@@ -46,7 +55,13 @@ class DailyStore(private val vault: Vault, private val clock: () -> Long) {
         return true
     }
 
-    /** Старые сообщения первыми. */
+    @Synchronized
+    fun delete(id: String) {
+        vault.delete("$id$MESSAGE")
+        vault.delete("$id$ATTACHMENT")
+    }
+
+    /** Старые сообщения первыми. Если Keystore не отвечает - KeyUnavailable, записи остаются. */
     @Synchronized
     fun messages(): List<Stored<DailyMessage>> {
         purge()
@@ -78,7 +93,10 @@ class DailyStore(private val vault: Vault, private val clock: () -> Long) {
     }
 
     @Synchronized
-    fun clear() = vault.clear()
+    fun clear() {
+        generation++
+        vault.clear()
+    }
 
     companion object {
         const val TTL_MILLIS = 86_400_000L

@@ -14,11 +14,16 @@ class FactsCheck:
     facts: str | None = None
 
 
-def parse_facts(text: str) -> FactsCheck:
-    """Первая строка - "FACTS: NONE" или "FACTS: CHECKED", дальше список фактов."""
+def parse_facts(text: str, finish_reason: str = "stop") -> FactsCheck:
+    """Первая строка - "FACTS: NONE" или "FACTS: CHECKED", дальше список фактов.
+
+    Оборванный ответ не засчитывается: в пропавшей части могли быть [ERROR] и [UNVERIFIED].
+    """
     match = re.match(r"\W*FACTS:\W*(NONE|CHECKED)\b\W*?(?:\n|$)", text)
     if not match:
         return FactsCheck("unverified", "invalid_verdict")
+    if finish_reason != "stop":
+        return FactsCheck("unverified", "incomplete", text[match.end() :].strip() or None)
     if match[1] == "NONE":
         return FactsCheck("none")
     facts = text[match.end() :].strip()

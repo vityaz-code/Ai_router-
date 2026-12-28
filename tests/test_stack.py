@@ -215,6 +215,7 @@ def test_coding_api_is_closed_to_other_departments(make_stack):
         ("GET", "diaries/task-1", None),
         ("POST", "diaries/task-1/entries", {"section": "done", "author": "x", "text": "x"}),
         ("POST", "tasks", {"project": "project-a", "goal": "x"}),
+        ("GET", "tasks/task-1", None),
         ("GET", "unknown", None),
     ]
     for method, path, body in requests:
@@ -228,7 +229,14 @@ def test_coding_api_is_closed_to_other_departments(make_stack):
     assert list((stack.tmp_path / "workspaces").iterdir()) == []
 
     # Путь не выводит за пределы разрешённых маршрутов даже с токеном coding
-    for path in ("..%2f..%2finternal%2fquota", "%2e%2e/%2e%2e/internal/quota", "diaries/..%2fx"):
+    for path in (
+        "..%2f..%2finternal%2fquota",
+        "%2e%2e/%2e%2e/internal/quota",
+        "diaries/..%2fx",
+        "tasks/..%2fx",
+        "tasks/a.result",
+        "tasks/a/b",
+    ):
         response = stack.client.get(f"/v1/coding/{path}", headers=stack.headers("coding"))
         assert response.status_code == 404, path
 
@@ -250,6 +258,8 @@ def test_task_through_gateway(make_stack, mock, burst):
     diary = stack.client.get("/v1/coding/diaries/task-1", headers=headers)
     assert diary.headers["content-type"].startswith("text/markdown")
     assert "mock-lib 1.2 актуальна" in diary.text
+    saved = stack.client.get("/v1/coding/tasks/task-1", headers=headers)
+    assert saved.json() == {"task_id": "task-1", "running": False, "result": response.json()}
     quota = stack.quota("coding")
     assert quota["used_tokens"] == 300  # зависимости, исполнитель, проверка ответа
     assert quota["reserved_tokens"] == 0

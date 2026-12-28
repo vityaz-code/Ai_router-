@@ -13,14 +13,13 @@ from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 import anyio
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
-
 from admin import Providers, School, admin_router
 from coding import coding_router
 from dispatch import Answer, ChainFailed, Dispatcher, FactCheck, StreamBroken, collect
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from providers import Prompt, Started, Text
+from pydantic import BaseModel, ConfigDict, Field
 from secret_store import SecretStore
 from settings import FACT_CHECK, load_settings
 from state import Reservation, State, today
@@ -147,9 +146,9 @@ def chain_error(exc: ChainFailed) -> HTTPException:
     return HTTPException(503, "all providers for this role are unavailable", headers)
 
 
-async def sse(call: Call, first: Started, events: AsyncGenerator[Any]) -> AsyncGenerator[str]:
+async def sse(call: Call, provider: str, events: AsyncGenerator[Any]) -> AsyncGenerator[str]:
+    """events - уже с keepalive: None означает, что событий пока нет."""
     completion_id, created = f"chatcmpl-{uuid.uuid4().hex}", int(time.time())
-    provider = first.provider
     opened = False
 
     def chunk(delta: dict[str, str], finish: str | None = None, **extra: Any) -> str:
@@ -167,10 +166,9 @@ async def sse(call: Call, first: Started, events: AsyncGenerator[Any]) -> AsyncG
         body = {"error": {"message": message, "type": "upstream_error", "code": "provider_failed"}}
         return f"data: {json.dumps(body)}\n\n"
 
-    source = with_keepalive(events, KEEPALIVE_SECONDS)
     try:
         yield ": started\n\n"
-        async for event in source:
+        async for event in events:
             if event is None:
                 yield ": keepalive\n\n"
             elif isinstance(event, Started):
@@ -196,7 +194,7 @@ async def sse(call: Call, first: Started, events: AsyncGenerator[Any]) -> AsyncG
         yield error("internal router error")
     finally:
         with anyio.CancelScope(shield=True):
-            await source.aclose()
+            await events.aclose()
     yield "data: [DONE]\n\n"
 
 
@@ -320,12 +318,15 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
         )
         try:
             if call.stream:
-                # Статус ответа определяется здесь: пока провайдер не принял запрос,
-                # клиент ещё может получить обычную ошибку вместо оборванного потока.
+                # Статус ответа определяется здесь: пока провайдер не принял запрос, клиент ещё
+                # может получить обычную ошибку вместо оборванного потока. Но не дольше
+                # KEEPALIVE_SECONDS: без единого байта телефон сочтёт gateway зависшим.
+                events = with_keepalive(events, KEEPALIVE_SECONDS)
                 first = await anext(events)
+                provider = first.provider if first else settings.roles[call.role].primary
                 expected = call.check or call.role == FACT_CHECK
                 header = {"X-Fact-Check": "in-stream" if expected else "skipped"}
-                return EventStream(sse(call, first, events), header)
+                return EventStream(sse(call, provider, events), header)
             provider, text, answer = await collect(events)
         except ChainFailed as exc:
             raise chain_error(exc) from None

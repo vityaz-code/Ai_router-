@@ -1,5 +1,6 @@
 package dev.aihub.mobile
 
+import android.view.WindowManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -43,6 +44,8 @@ import dev.aihub.core.Provider
 import dev.aihub.core.School
 import dev.aihub.core.Token
 import java.io.File
+import java.security.ProviderException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -74,6 +77,11 @@ class AppTest {
                 if (!description.methodName.startsWith("first run")) {
                     app.storage.endpoint = Endpoint.parse(gateway.url)
                     Department.entries.forEach { app.storage.setToken(it, Token.parse(tokenOf(it))) }
+                }
+                if (description.methodName.startsWith("keystore")) {
+                    app.storage.daily.add(DailyMessage(Author.USER, "ВАЖНОЕ"))
+                    app.storage.coding.remember("t", "x")
+                    app.keystoreFailure = ProviderException("Keystore operation failed")
                 }
                 base.evaluate()
             }
@@ -154,6 +162,77 @@ class AppTest {
         click("Запустить")
         wait("её ход записан в дневнике phone-")
         assertEquals("Добавить кэш", app.coding.instructions) // текст не потерян
+    }
+
+    @Test
+    fun `result lost with the connection is taken from the server`() {
+        val task = "POST /v1/coding/tasks"
+        wait("Новая задача")
+        gateway.failures[task] = 504
+        type("Цель задачи", "Добавить кэш")
+        click("Запустить")
+        wait("Забрать результат")
+        val sent = requests().single { it.target == "/v1/coding/tasks" }.body!!.utf8()
+        val (id, run) = listOf("task_id", "run_id").map { Regex(""""$it":"([^"]+)"""").find(sent)!!.groupValues[1] }
+        assertEquals(id, CodingModel(app).pending?.taskId) // помнит и после перезапуска
+
+        val done = gateway.replies.getValue(task).replace("task-2", id)
+        val state = "GET /v1/coding/tasks/$id"
+        gateway.replies[state] = """{"running":true,"result":null}"""
+        click("Забрать результат")
+        wait("Задача ещё выполняется")
+        gateway.replies[state] = """{"running":false,"result":${done.replaceFirst("{", """{"run_id":"$run",""")}}"""
+        click("Забрать результат")
+        wait("Показать src/cache.py")
+        until { app.coding.busy == null }
+        assertNull(app.coding.pending)
+        assertNull(app.storage.coding.get("pending"))
+        assertEquals("", app.coding.instructions)
+        assertEquals(1, app.storage.coding.history().size)
+
+        // Ответ прошлого запуска не выдаётся за новый
+        gateway.replies["GET /v1/coding/tasks/$id"] = gateway.replies.getValue(state)
+        type("Указания", "ещё")
+        click("Запустить")
+        wait("Забрать результат")
+        click("Забрать результат")
+        wait("Задача завершилась без ответа")
+        assertNull(app.coding.pending)
+    }
+
+    @Test
+    fun `diary opens the last full answer`() {
+        gateway.replies["GET /v1/coding/tasks/task-1"] = """{"running":false,"result":${gateway.replies["POST /v1/coding/tasks"]}}"""
+        wait("task-1")
+        click("task-1")
+        wait("Последний ответ с файлами")
+        click("Последний ответ с файлами")
+        wait("Показать src/cache.py")
+    }
+
+    @Test
+    fun `study warns about a concept outside the program and a partial sync`() {
+        gateway.replies["POST /v1/study/step"] = """{"status":"not_in_program","subject":"maths","concept":"derivation",
+            "name":"Dérivation","requested_concept":null,"step_id":null,"explanation":null,"question":null,
+            "program_check":{"status":"none","reason":null,"facts":null},"verification":"skipped"}"""
+        gateway.replies["GET /v1/study/sync"] = """{"status":"partial","sources":{"pronote":{"status":"partial","age_seconds":60,
+            "stale":false,"records":4,"warnings":["tests unavailable: X"]}},"events":[],"quarantine":0,"items":[]}"""
+        gateway.replies["POST /v1/study/sync"] = """{"status":"partial","sources":{},"events":[{"type":"new_homework","title":"DM 9"}],
+            "quarantine":0,"no_new_tasks":null}"""
+        click("Study")
+        wait("Mathématiques")
+        click("Mathématiques")
+        click("Следующий шаг")
+        wait("Gemini не нашёл эту тему в действующей программе")
+        shot("study-outside")
+        screen.onAllNodesWithText("Отправить ответ").assertCountEquals(0)
+        assertTrue("не нашёл эту тему" in app.storage.study.export())
+        click("Школа · 1")
+        wait("PRONOTE: прочитано не всё")
+        screen.onNodeWithText("tests unavailable: X").assertExists()
+        click("Опросить школу")
+        wait("прочитано не всё.")
+        wait("Новое задание: DM 9") // найденное показывается и при неполном опросе
     }
 
     @Test
@@ -246,6 +325,90 @@ class AppTest {
         until { !app.connection.ready && app.connection.busy == null }
         assertNull(app.storage.token(Department.CODING))
         assertTrue(app.storage.coding.history().isEmpty())
+    }
+
+    @Test
+    fun `wipe waits for running work and nothing comes back`() {
+        val hold = CountDownLatch(1)
+        gateway.hold = hold
+        wait("Новая задача")
+        screen.runOnUiThread {
+            app.coding.project = "ai-hub"
+            app.coding.instructions = "Задача"
+            app.coding.runTask()
+            app.study.nextStep("maths", null)
+            app.daily.draft = "Вопрос"
+            app.daily.send()
+        }
+        until { gateway.server.requestCount >= 6 && dailyFiles() == 1 && app.storage.coding.get("pending") != null }
+        screen.runOnUiThread { app.connection.wipe() }
+        until { app.connection.busy == null }
+        hold.countDown()
+        assertEquals(emptyList<File>(), File(app.filesDir, "hub").walk().filter { it.isFile }.toList())
+        for (model in listOf(app.coding, app.study, app.daily)) assertNull(model.busy)
+        until { !app.wiping }
+        Thread.sleep(300) // ответы, отпущенные сервером, уже некому записать
+        assertEquals(emptyList<File>(), File(app.filesDir, "hub").walk().filter { it.isFile }.toList())
+        assertTrue(app.daily.messages.isEmpty() && app.coding.pending == null)
+    }
+
+    @Test
+    fun `keystore failure keeps the data and does not break the start`() {
+        wait("Хранилище ключей телефона не отвечает")
+        shot("keystore")
+        screen.runOnUiThread { app.daily.reload() }
+        assertEquals(1, dailyFiles())
+        app.keystoreFailure = null
+        click("Прочитать ещё раз")
+        until { app.connection.ready }
+        click("К отделам")
+        click("Daily")
+        wait("ВАЖНОЕ")
+        assertEquals(1, app.storage.coding.history().size)
+    }
+
+    @Test
+    fun `unfinished tokens are forgotten with the screen`() {
+        click("Связь")
+        type("Coding", "secret-typed-token")
+        assertEquals(1, app.connection.typed.size)
+        click("К отделам")
+        until { app.connection.typed.isEmpty() }
+    }
+
+    @Test
+    fun `question over the quota can be sent without history`() {
+        app.storage.daily.add(DailyMessage(Author.USER, "СТАРОЕ"))
+        click("Daily")
+        wait("СТАРОЕ")
+        gateway.failures["POST /v1/chat/completions"] = 429
+        type("Спроси что-нибудь", "Новое")
+        screen.runOnUiThread { app.daily.attach("a.txt", "ТЕКСТ".toByteArray()) }
+        click("Отправить")
+        wait("Отправить без истории")
+        assertEquals("Новое" to "a.txt", app.daily.draft to app.daily.attachment?.name) // вопрос не потерян
+        assertEquals(1, dailyFiles())
+        shot("daily-quota")
+        requests()
+        gateway.failures.clear()
+        click("Отправить без истории")
+        wait("[UNVERIFIED] не проверено")
+        val body = requests().single { it.method == "POST" }.body!!.utf8()
+        assertTrue("ТЕКСТ" in body && "СТАРОЕ" !in body)
+        screen.onAllNodesWithText("Отправить без истории").assertCountEquals(0)
+    }
+
+    private fun secure() = screen.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+
+    @Test
+    @Config(sdk = [26])
+    fun `old android hides daily and key screens from recents`() {
+        wait("Новая задача")
+        assertFalse(secure())
+        for ((tab, hidden) in listOf("Daily" to true, "Study" to false, "Связь" to true, "К отделам" to false)) {
+            click(tab)
+            until { secure() == hidden }
+        }
     }
 
     private fun openAccounts() {

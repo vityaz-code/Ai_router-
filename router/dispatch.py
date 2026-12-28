@@ -28,6 +28,7 @@ RATE_LIMIT_COOLDOWN = 60
 ACCOUNT_COOLDOWN = 600  # ключ отозван, нет доступа или закончились деньги
 MAX_COOLDOWN = 86400
 RETRY_DELAY = 0.5
+FIRST_EVENT_TIMEOUT = 20  # в потоке: молчащего провайдера не ждём, пока есть кем заменить
 
 UNVERIFIED = "[UNVERIFIED: фактчекинг недоступен]"
 INCONCLUSIVE = "[UNVERIFIED: Gemini не смог подтвердить ответ]"
@@ -63,8 +64,8 @@ class FactCheck:
         """Что дописать к ответу, чтобы результат видел любой OpenAI-клиент."""
         if self.status == "disputed":
             return f"\n\n{DISPUTED}\n{self.notes}"
-        if self.status == "unverified" and self.reason == "inconclusive":
-            return f"\n\n{INCONCLUSIVE}\n{self.notes}".rstrip()
+        if self.status == "unverified" and self.reason in {"inconclusive", "incomplete"}:
+            return f"\n\n{INCONCLUSIVE}\n{self.notes or ''}".rstrip()
         if self.status == "unverified":
             return f"\n\n{UNVERIFIED}"
         return ""
@@ -95,6 +96,19 @@ class ChainFailed(Exception):
 
 class StreamBroken(Exception):
     """Провайдер сбоит, когда часть текста уже у клиента: подменять его поздно."""
+
+
+class FirstEventTimeout(Exception):
+    pass
+
+
+async def first_event(events: AsyncGenerator[Event]) -> Event:
+    """Started или ошибка провайдера, но не дольше FIRST_EVENT_TIMEOUT."""
+    try:
+        async with asyncio.timeout(FIRST_EVENT_TIMEOUT):
+            return await anext(events)
+    except TimeoutError:
+        raise FirstEventTimeout from None
 
 
 def estimate_tokens(text: str) -> int:
@@ -135,11 +149,14 @@ class Dispatcher:
     ) -> AsyncGenerator[Event | Reset]:
         """Отдаёт поток первого ответившего провайдера.
 
-        restartable: можно ли отбросить уже выданный текст и начать заново.
+        restartable: можно ли отбросить уже выданный текст и начать заново. False - ответ сразу
+        идёт в поток клиенту, поэтому начала ответа ждём недолго. У последнего провайдера в
+        цепочке этого предела нет: Gemini с поиском может думать дольше, а заменить его некем.
         """
         kinds: list[str] = []
         waits: list[float] = []
         for name in role.chain:
+            patient = restartable or name == role.chain[-1]
             config = self.settings.providers[name]
             options = CallOptions(config.model, max_tokens, config.effort, role.google_search)
             accounts = self.accounts[config.api]
@@ -154,18 +171,22 @@ class Dispatcher:
                     kinds.append("cooldown")
                     waits.append(left)
                     continue
-                error, had_text = None, False
+                error, had_text, silent = None, False, False
                 for attempt in range(2):
                     error, had_text = None, False
                     try:
                         async with aclosing(
                             self._call(name, account, prompt, options, reservation)
                         ) as events:
+                            if not patient:
+                                yield await first_event(events)
                             async for event in events:
                                 had_text = had_text or isinstance(event, Text)
                                 yield event
                     except ProviderError as exc:
                         error = exc
+                    except FirstEventTimeout:
+                        error, silent = ProviderError("unavailable", "no answer yet"), True
                     if error is None:
                         log.info("provider=%s account=%s ok", name, account.label)
                         return
@@ -174,7 +195,7 @@ class Dispatcher:
                         if not restartable:
                             raise StreamBroken
                         yield Reset()
-                    if error.kind != "unavailable" or attempt:
+                    if error.kind != "unavailable" or attempt or silent:
                         break
                     await asyncio.sleep(RETRY_DELAY)
 
@@ -297,7 +318,7 @@ class Dispatcher:
         text, finished = await self.ask_fact_checker(prompt, reservation)
         if text is None:
             return FactCheck("unverified", "gemini_unavailable"), None
-        return parse_verdict(text), finished
+        return parse_verdict(text, finished.reason), finished
 
     async def ask_fact_checker(
         self, prompt: Prompt, reservation: Reservation
@@ -337,11 +358,15 @@ class Dispatcher:
                     async for event in events:
                         if isinstance(event, Finished):
                             if has_text and event.reason != "content_filter":
+                                check = FactCheck("checked")
+                                if event.reason != "stop":
+                                    check = FactCheck("unverified", "incomplete")
+                                    yield Text(check.suffix)
                                 yield Answer(
                                     event.reason,
                                     event.prompt_tokens,
                                     event.completion_tokens,
-                                    FactCheck("checked"),
+                                    check,
                                 )
                                 return
                             reason = "no_answer"
@@ -374,12 +399,15 @@ async def collect(events: AsyncGenerator[Started | Text | Reset | Answer]):
     return provider, "".join(parts), answer
 
 
-def parse_verdict(text: str) -> FactCheck:
+def parse_verdict(text: str, finish_reason: str = "stop") -> FactCheck:
+    """Оборванному ответу верим, только если ошибки в нём уже найдены."""
     match = re.match(r"\W*VERDICT:\W*(OK|ISSUES|UNSURE)\b", text)
     if not match:
         return FactCheck("unverified", "invalid_verdict")
     # Пояснение начинается с новой строки либо сразу после вердикта.
     notes = text[match.end() :].strip(" \n\t-*:.")
+    if match[1] != "ISSUES" and finish_reason != "stop":
+        return FactCheck("unverified", "incomplete", notes)
     if match[1] == "OK":
         return FactCheck("verified")
     if match[1] == "ISSUES":

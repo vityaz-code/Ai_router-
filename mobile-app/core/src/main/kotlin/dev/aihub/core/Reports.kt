@@ -38,8 +38,12 @@ fun TaskResult.toMarkdown(): String = buildString {
     append("\nДневник: `$taskId`")
 }
 
+const val NOT_IN_PROGRAM = "Gemini не нашёл эту тему в действующей программе класса. Упражнения не будет, и закрыть тему нельзя."
+
 fun Step.toMarkdown(): String = buildString {
     appendLine("**${Verification.of(verification).label}**")
+    if (status == "not_in_program") appendLine("\n$NOT_IN_PROGRAM")
+    if (programCheck?.status == "unverified") appendLine("\n[UNVERIFIED] программа не сверена: ${programCheck.reason}")
     explanation?.let { appendLine("\n$it") }
     question?.let { appendLine("\n### Exercice\n$it") }
     if (status == "disputed") answerCheck?.notes?.let { appendLine("\n$it") }

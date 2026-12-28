@@ -2,8 +2,11 @@
 
 import imaplib
 import json
+import os
 import shutil
 import socket
+import subprocess
+import sys
 import threading
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
@@ -17,7 +20,7 @@ import study_connectors
 import yaml
 from app import create_app
 from conftest import ACCOUNT_ENV, ROOT, base_env, free_port, write_quotas
-from study_adaptive import Bridge, Graphs, Mastery, parse_scores
+from study_adaptive import Bridge, Graphs, Mastery, parse_scores, unread_scores
 from study_connectors import (
     ClassroomConnector,
     Fetched,
@@ -64,13 +67,15 @@ class Source:
 
     def __init__(self, name):
         self.name, self.fingerprint = name, "v1"
-        self.result: list[Record] | Exception = []
+        self.result: list[Record] | Fetched | Exception = []
         self.fetches = 0
 
     def fetch(self, window):
         self.fetches += 1
         if isinstance(self.result, Exception):
             raise self.result
+        if isinstance(self.result, Fetched):
+            return self.result
         return Fetched(list(self.result))
 
 
@@ -532,6 +537,39 @@ async def test_empty_source_differs_from_broken_one(study):
     assert "last_success_at" in (await hub.get("/sync"))["sources"]["mail"]
 
 
+async def test_partly_read_source_is_not_all_clear(study):
+    hub = study()
+    concepts = ("fonctions", "droites", "second_degre", "calcul_litteral", "equations")
+    hub.master("maths", "derivation", *concepts)
+    test = homework(kind="test", title="Contrôle", due=4)
+    full = [homework(), test, grade(7.5)]
+    await hub.sync(pronote=full, classroom=[], mail=[])
+    hub.master("maths", "derivation")  # тема отработана, перепроверка снята
+    ids = {i["id"] for i in await hub.items()}
+
+    part = Fetched(
+        [homework()],
+        ["tests unavailable: X", "grades unavailable: X"],
+        [lambda r: r.kind == "test", lambda r: r.kind == "grade"],
+    )
+    for _ in range(2):
+        report = await hub.sync(pronote=part)
+        assert (report["status"], report["no_new_tasks"]) == ("partial", None)
+        source = report["sources"]["pronote"]
+        assert (source["status"], source["stale"], source["records"]) == ("partial", False, 3)
+        assert {i["id"] for i in await hub.items()} == ids
+
+    report = await hub.sync(pronote=full)  # вкладки снова открыты: ничего нового нет
+    assert (report["status"], report["no_new_tasks"], report["events"]) == ("ok", True, [])
+    data = json.loads((hub.data / "skills" / "maths" / "mastery.json").read_text())
+    assert not data["derivation"].get("recheck")
+
+    # Прочитанная часть обновляется и при частичном ответе
+    part.records = []
+    await hub.sync(pronote=part)
+    assert sorted(i["kind"] for i in await hub.items()) == ["grade", "test"]
+
+
 async def test_rejected_login_is_not_repeated(study):
     hub = study()
     source = hub.sources["pronote"]
@@ -630,21 +668,37 @@ class FakePronote:
     logged_in = True
     logins: list = []
     grades_error = False
+    lessons_error = False
+    after_login: Exception | None = None  # сбой запроса, который идёт сразу за входом
 
-    def __init__(self, url, username, password, ent=None, **options):
+    def __init__(self, url, username, password, ent=None, token=False, **options):
         if self.error:
             raise self.error
         self.logins.append(password)
         self.username, self.password = username, password
+        self.next_token = f"{password}+" if token else None
+        response = self.post("Authentification", data={})
+        if token:
+            self.password = response["dataSec"]["data"]["jetonConnexionAppliMobile"]
+        self.post("ParametresUtilisateur")
         self.communication = SimpleNamespace(session=SimpleNamespace(close=lambda: None))
 
     @classmethod
     def token_login(cls, pronote_url, username, password, uuid, **options):
-        return cls(pronote_url, username, password)
+        return cls(pronote_url, username, password, token=True)
+
+    def post(self, function_name, onglet=None, data=None):
+        if function_name == "ParametresUtilisateur" and self.after_login:
+            raise self.after_login
+        return {"dataSec": {"data": {"jetonConnexionAppliMobile": self.next_token}}}
+
+    def set_child(self, name):
+        if name != "Alice":
+            raise pronotepy.ChildNotFound(name)
 
     def export_credentials(self):
         keys = ("pronote_url", "username", "uuid", "client_identifier")
-        return dict.fromkeys(keys, "x") | {"password": f"{self.password}+"}
+        return dict.fromkeys(keys, "x") | {"password": self.password}
 
     def homework(self, start, end):
         def item(name, text, due, files=()):
@@ -668,6 +722,9 @@ class FakePronote:
         ]
 
     def lessons(self, start, end):
+        if self.lessons_error:
+            raise pronotepy.PronoteAPIError("Action not permitted. (onglet)")
+
         def lesson(name, offset, test=True):
             start = datetime.combine(TODAY + timedelta(days=offset), datetime.min.time())
             subject = SimpleNamespace(name=name)
@@ -740,11 +797,66 @@ def test_pronote_rejected_and_closed_tab(pronote):
         pronote.make().fetch(WINDOW)
 
 
-def test_pronote_token_rotates(pronote):
-    def token(password):
-        keys = ("pronote_url", "username", "uuid", "client_identifier")
-        return json.dumps(dict.fromkeys(keys, "x") | {"password": password})
+def test_pronote_says_which_records_were_not_read(pronote):
+    full = pronote.make().fetch(WINDOW)
+    assert (full.warnings, full.unread) == ([], [])
 
+    pronote.client.lessons_error = True
+    part = pronote.make().fetch(WINDOW)
+    assert part.warnings == ["tests unavailable: PronoteAPIError"]
+    (owns,) = part.unread
+    # Сохраняется только контрольная из расписания, но не то, что прочитано из заданий
+    assert [r.label for r in full.records if owns(r)] == ["ANGLAIS LV1"]
+    past = Record("pronote", "test", "SES", "Contrôle", due=day(-1))
+    assert not owns(past)
+
+
+def token(password):
+    keys = ("pronote_url", "username", "uuid", "client_identifier")
+    return json.dumps(dict.fromkeys(keys, "x") | {"password": password})
+
+
+def test_pronote_token_survives_a_failure_right_after_login(pronote):
+    pronote.client.after_login = requests.ReadTimeout()
+    with pytest.raises(SourceError, match="unavailable"):
+        pronote.make(token=token("t1")).fetch(WINDOW)
+    pronote.client.after_login = None
+    pronote.make(token=token("t1")).fetch(WINDOW)
+    assert pronote.client.logins == ["t1", "t1+"]
+
+
+def test_pronote_child_can_be_corrected_without_a_new_token(pronote):
+    with pytest.raises(SourceError, match="auth_error"):
+        pronote.make(token=token("t1"), child="Alicia").fetch(WINDOW)
+    pronote.make(token=token("t1"), child="Alice", pin="1234").fetch(WINDOW)
+    assert pronote.client.logins == ["t1", "t1+"]
+
+
+def test_real_pronotepy_has_the_hook():
+    """Токен перехватывается в post("Authentification"): переименуют - сломается здесь."""
+    import inspect
+
+    source = inspect.getsource(pronotepy.Client._login)
+    assert 'self.post("Authentification"' in source and "jetonConnexionAppliMobile" in source
+
+
+def test_pronote_seed_is_the_same_in_every_process(tmp_path):
+    code = (
+        "import os, pathlib; from study_connectors import load_connectors as load;"
+        "print(load(os.environ, pathlib.Path('.'))[0].seed)"
+    )
+    data = {"PRONOTE_TOKEN": json.dumps(json.loads(token("t1")) | {"pronote_url": "https://x"})}
+    seeds = {
+        subprocess.check_output(
+            [sys.executable, "-c", code],
+            env=os.environ | data | {"PYTHONHASHSEED": seed, "PYTHONPATH": str(ROOT / "router")},
+        )
+        for seed in ("1", "2", "3", "4")
+    }
+    assert len(seeds) == 1
+
+
+def test_pronote_token_rotates(pronote):
     for _ in range(2):  # второй запуск - новый процесс: токен берётся из файла
         pronote.make(token=token("t1")).fetch(WINDOW)
     assert pronote.client.logins == ["t1", "t1+"]
@@ -833,12 +945,23 @@ def test_mail(imap):
     )
     dm, test, info = connector.fetch(WINDOW).records
     assert (dm.kind, dm.label, dm.due) == ("homework", "Maths : DM 3", "2026-10-12")
-    assert (test.kind, test.due) == ("test", "2026-10-15")
+    assert (test.kind, test.due) == ("test", None)  # "du 15/10" - это не "pour le": решает человек
     assert (info.kind, info.due) == ("message", None)
     # Ящик открыт только на чтение, тела чужих писем не запрашивались
     assert any(c.startswith("EXAMINE") for c in server.commands)
     fetched = [c for c in server.commands if "BODY.PEEK[]" in c]
     assert [c.split()[2] for c in fetched] == ["1", "4", "5"]
+
+
+def test_mail_reports_what_was_cut_off(imap, monkeypatch):
+    monkeypatch.setattr(study_connectors, "MAX_MESSAGES", 1)
+    mails = [message("prof@lycee.fr", f"Maths : DM {n}", "pour le 12/10") for n in (1, 2)]
+    fetched = imap(*mails)[0].fetch(WINDOW)
+    assert [r.title for r in fetched.records] == ["Maths : DM 2"]
+    assert fetched.warnings == ["only the latest 1 messages were read"]
+    (owns,) = fetched.unread
+    assert owns(Record("mail", "homework", "x", "x", published=day(-10)))
+    assert not owns(Record("mail", "homework", "x", "x", published=day(-90)))
 
 
 def test_mail_empty_and_rejected(imap):
@@ -861,6 +984,12 @@ def test_mail_empty_and_rejected(imap):
         ("pour le 31/02", None),
         ("pour le 12/10 ou pour le 13/10", None),
         ("exercices 3 et 4", None),
+        ("Exercices à finir, suite au cours du 02/10", None),
+        ("contrôle du 15/10", None),
+        ("pour le 02/10", None),  # недавно прошло: спросить, а не перенести на год
+        ("pour le 02/10/2026", None),
+        ("suite au 02/10, pour le 12/10", "2026-10-12"),
+        ("pour le 05/10", "2026-10-05"),
     ],
 )
 def test_find_due(text, expected):
@@ -969,6 +1098,62 @@ async def test_unverified_when_gemini_is_down(study, mock):
     assert "[UNVERIFIED] évaluation non vérifiée" in diary
 
 
+async def test_concept_outside_the_program_is_not_taught(study, mock):
+    hub = study()
+    mock.set(answer=STEP)
+    old = (await hub.post("/step", subject="maths")).json()
+
+    mock.set(answer=STEP, facts="FACTS: NONE")
+    response = await hub.post("/step", subject="maths")
+    step = response.json()
+    assert (step["status"], step["step_id"], step["question"]) == ("not_in_program", None, None)
+    assert response.headers["x-fact-check"] == "skipped"
+    assert mock.apis() == ["gemini"]  # упражнение даже не запрашивалось
+    assert "absente du programme" in hub.diary("maths", "calcul_litteral")
+    assert (await answer(hub, old)).status_code == 409  # прежним заданием тему не закрыть
+    assert hub.state.reserved() == 0
+
+    # Предмет не встаёт: следующая тема доступна, хотя эта - её prérequis
+    maths = next(s for s in (await hub.get("/subjects"))["subjects"] if s["id"] == "maths")
+    assert [c["id"] for c in maths["concepts"] if c["outside_program"]] == ["calcul_litteral"]
+    mock.set(answer=STEP)
+    assert (await hub.post("/step", subject="maths")).json()["concept"] == "equations"
+    # Явный запрос проверяет программу заново и снимает пометку
+    mock.set(answer=STEP)
+    again = (await hub.post("/step", subject="maths", concept="calcul_litteral")).json()
+    assert (again["status"], again["outside_program"]) == ("step", False)
+
+
+async def test_only_concepts_outside_the_program_left(study, mock):
+    hub = study()
+    graph = yaml.safe_load((ROOT / "departments/study/skills/maths/graph.yaml").read_text())
+    hub.master("maths", *(set(graph["concepts"]) - {"valeur_absolue"}))
+    for _ in range(2):  # не "completed": тема не закрыта, а под вопросом
+        mock.set(facts="FACTS: NONE")
+        assert (await hub.post("/step", subject="maths")).json()["status"] == "not_in_program"
+
+
+async def test_truncated_program_check_is_unverified(study, mock):
+    hub = study()
+    mock.set({"gemini": "length"}, answer=STEP)
+    step = (await hub.post("/step", subject="maths")).json()
+    assert step["program_check"]["reason"] == "incomplete"
+    assert step["verification"] == "[UNVERIFIED]"
+    assert "[UNVERIFIED] programme vérifié en partie" in hub.diary("maths", "calcul_litteral")
+
+
+async def test_scores_with_accents_close_the_concept(study, mock):
+    hub = study()
+    for _ in range(2):
+        mock.set(answer=STEP)
+        step = (await hub.post("/step", subject="maths")).json()
+        scores = "terminologie: 0.9\nméthode: 0.9\n**Transfert** : 0,9\nRÉDACTION: 0.9\nstyle: 1"
+        mock.set(answer=grading(0, scores=scores))
+        result = (await answer(hub, step)).json()
+    assert result["closed"] is True
+    assert "Notes non reconnues : style = 1" in hub.diary("maths", "calcul_litteral")
+
+
 async def test_answer_to_unverified_exercise_stays_unverified(study, mock):
     hub = study()
     mock.set({"gemini": "500"}, answer=STEP)
@@ -1040,3 +1225,10 @@ def test_parse_scores():
     text = "- terminologie : 0,5\nmethode: NA\n**transfert**: 1\nredaction: 0.25"
     assert parse_scores(text) == {"terminologie": 0.5, "transfert": 1.0, "redaction": 0.25}
     assert parse_scores("terminologie: 7") == {}
+    assert unread_scores(text) == []
+    assert parse_scores("me\u0301thode: 0.9\nrédaction: 1") == {"methode": 0.9, "redaction": 1.0}
+    assert parse_scores("methode:\nredaction: 0.25") == {"redaction": 0.25}
+    assert unread_scores("méthodologie: 0.9\ntransfert: bien") == [
+        "methodologie = 0.9",
+        "transfert = bien",
+    ]
