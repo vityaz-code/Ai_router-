@@ -9,6 +9,7 @@ import mockwebserver3.SocketEffect
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -99,7 +100,9 @@ class GatewayTest {
         server.enqueue(MockResponse.Builder().onRequestBody(SocketEffect.CloseSocket()).build())
         reply("{}")
         error { CodingApi(endpoint, token(Department.CODING)).runTask(TaskRequest("p", "t", "g")) }
-        assertEquals(1, server.requestCount)
+        // Клиент видит обрыв раньше, чем сервер запишет запрос: счётчик сразу после ошибки бывает нулевым.
+        assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+        assertNull(server.takeRequest(500, TimeUnit.MILLISECONDS))
     }
 
     @Test
