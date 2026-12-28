@@ -128,6 +128,36 @@ check "LV2 в карантине" '"reason":"ambiguous_subject"' "$(study study 
 mock '{"modes": {"gemini": "500"}, "answer": "<question>\nQ\n</question>\n<expected>\nE\n</expected>"}'
 check "шаг без Gemini: [UNVERIFIED]" '"verification":"\[UNVERIFIED\]"' "$(study study step -d '{"subject":"maths"}')"
 check "carnet: [UNVERIFIED]" '\[UNVERIFIED\] vérification indisponible' "$(study study diaries/maths/calcul_litteral)"
+check "контрольная без проверенных ответов закрыта" '"status":"locked"' "$(study study boss -d '{"subject":"maths"}')"
+OUT=$(study study tree/maths)
+check "карта: доступное и туман" '"state":"started"|"state":"open".*"fog":[1-9]' "$OUT"
+
+check "coding в languages: 403" 'HTTP/1.1 403' "$(study coding languages)"
+check "daily в languages: 403" 'HTTP/1.1 403' "$(study daily languages/step -d '{"language":"es"}')"
+SCHOOL='find /data/skills /data/materials /data/quarantine /data/sync /data/diaries/maths -type f -exec sha256sum {} + | sort | sha256sum'
+BEFORE=$(dc exec -T router-study sh -c "$SCHOOL")
+OUT=$(study study languages/step -d '{"language":"es"}')
+check "испанский без Gemini: [UNVERIFIED]" '"language":"es".*"verification":"\[UNVERIFIED\]"' "$OUT"
+ITEM=$(grep -oP '"item":"\K[a-z_]+' <<<"$OUT" | head -1); STEP=$(grep -oP '"step_id":"\K[0-9a-f]{12}' <<<"$OUT")
+mock '{"modes": {"gemini": "500"}, "answer": "<scores>\nexactitude: 0.4\nusage: 0.4\nproduction: 0.4\n</scores>\n<feedback>\nF\n</feedback>"}'
+check "ответ по-испански: [UNVERIFIED]" '"status":"graded".*"verification":"\[UNVERIFIED\]"' \
+  "$(study study languages/answer -d "{\"language\":\"es\",\"item\":\"$ITEM\",\"step_id\":\"$STEP\",\"answer\":\"Quiero\",\"latency_ms\":1000}")"
+check "дневник и повторения языка отдельно" "^lang_es/$ITEM.md lang_es.json$" \
+  "$(dc exec -T router-study sh -c 'cd /data/diaries && echo $(ls lang_es/*.md) $(ls ../srs)')"
+if [ "$BEFORE" = "$(dc exec -T router-study sh -c "$SCHOOL")" ]; then
+  echo "ok    язык не изменил школьные данные"; else echo "FAIL  язык изменил школьные данные"; FAILED=1; fi
+check "расход языка учтён в под-лимите" '"quota":\{"limit":140000,"used":[1-9]' "$(study study languages)"
+
+mock '{"answer": "<question>\nQ\n</question>\n<expected>\nE\n</expected>\n<scores>\nmethode: 0.9\ncalcul_litteral: 0.9\nprobabilites: 0.8\n</scores>\n<feedback>\nF\n</feedback>"}'
+for c in calcul_litteral probabilites; do
+  STEP=$(study study step -d "{\"subject\":\"maths\",\"concept\":\"$c\"}" | grep -oP '"step_id":"\K[0-9a-f]{12}')
+  check "maths/$c: ответ проверен" '"verification":"verified"' \
+    "$(study study answer -d "{\"subject\":\"maths\",\"concept\":\"$c\",\"step_id\":\"$STEP\",\"answer\":\"R\",\"latency_ms\":1000}")"
+done
+check "телеметрия: ответы и веса форматов" '"streak_days":1.*"maths":\{"proof_first":.*"latency_ms":[0-9]' "$(study study telemetry)"
+BOSS=$(study study boss -d '{"subject":"maths"}' | grep -oP '"boss_id":"\K[0-9a-f]{12}')
+check "контрольная сдана: 17/20" '"points":17.0.*"defeated":true' \
+  "$(study study boss/answer -d "{\"subject\":\"maths\",\"boss_id\":\"$BOSS\",\"answer\":\"R\"}")"
 MOUNTS=$(docker inspect $(dc ps -q) --format '{{.Name}} {{range .Mounts}}{{.Name}} {{end}}' | grep -E 'study_(data|state)')
 if [ "$(wc -l <<<"$MOUNTS")" = 1 ] && grep -q router-study <<<"$MOUNTS"; then
   echo "ok    volumes study смонтированы только в router-study"

@@ -12,45 +12,74 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.aihub.core.Concept
+import dev.aihub.core.FLAW_HUNT
 import dev.aihub.core.NOT_IN_PROGRAM
 import dev.aihub.core.QuarantineEntry
+import dev.aihub.core.RAID
+import dev.aihub.core.STANDARD
 import dev.aihub.core.SourceStatus
 import dev.aihub.core.Step
 import dev.aihub.core.Subject
 import dev.aihub.core.SyncEvent
 import dev.aihub.core.Verification
 import dev.aihub.core.duration
+import dev.aihub.core.label
 import dev.aihub.core.percent
 import dev.aihub.core.toMarkdown
+import dev.aihub.mobile.LanguageModel
 import dev.aihub.mobile.StudyModel
 import dev.aihub.mobile.hubApp
 
-private val VIEWS = listOf("learn" to "Занятие", "school" to "Школа", "history" to "История")
+private val TRACKS = listOf(LensItem(false, "Лицей"), LensItem(true, "Языки"))
+private val VIEWS = listOf("learn" to "Занятие", "map" to "Карта", "school" to "Школа", "history" to "История")
+private const val BOSS = "boss"
+private val ACTIVITIES = listOf(STANDARD to "Шаг", FLAW_HUNT to "Найти ошибку", RAID to "Рейд", BOSS to "Контрольная")
 
 @Composable
-fun StudyTab(model: StudyModel) {
-    LaunchedEffect(Unit) { if (model.subjects == null) model.refresh() }
-    var view by remember { mutableStateOf("learn") }
-    model.diary?.let { diary ->
-        DiaryPage(diary, model, { model.diary = null })
+fun StudyTab(model: StudyModel, languages: LanguageModel) {
+    var foreign by rememberSaveable { mutableStateOf(false) }
+    (if (foreign) languages.diary else model.diary)?.let { diary ->
+        DiaryPage(diary, if (foreign) languages else model, { if (foreign) languages.diary = null else model.diary = null })
         return
     }
-    Page("Study", model.level.takeIf { it.isNotEmpty() }?.let { "Программа Франции, $it" }) {
-        val waiting = model.quarantine.size
-        Choice(VIEWS.map { (id, name) -> id to if (id == "school" && waiting > 0) "$name · $waiting" else name }, view) { view = it }
-        Status(model)
-        when (view) {
-            "learn" -> Learn(model)
-            "school" -> School(model)
-            else -> {
-                if (model.history.isEmpty()) Muted("Здесь появятся упражнения и оценки, полученные на этом телефоне.")
-                History(model.history, "study-history.md", model::export)
+    val level = model.level.takeIf { it.isNotEmpty() }?.let { "Программа Франции, $it" }
+    Page("Study", if (foreign) "Отдельно от школы, со своим лимитом" else level) {
+        HapticLensTabs(TRACKS, foreign, Modifier.fillMaxWidth(), fill = true) { foreign = it }
+        if (foreign) LanguagesView(languages) else School(model)
+    }
+}
+
+@Composable
+private fun School(model: StudyModel) {
+    var boss by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { if (model.subjects == null) model.refresh() }
+    CountActiveTime(model.timer)
+    var view by rememberSaveable { mutableStateOf("learn") }
+    val waiting = model.quarantine.size
+    Choice(VIEWS.map { (id, name) -> id to if (id == "school" && waiting > 0) "$name · $waiting" else name }, view) { view = it }
+    Status(model)
+    when (view) {
+        "learn" -> Learn(model, boss) { boss = it }
+        "map" -> {
+            SubjectChoice(model)
+            model.subject?.let { subject ->
+                TreeView(model, subject) { concept ->
+                    model.nextStep(subject.id, concept, STANDARD)
+                    boss = false
+                    view = "learn" // готовый шаг появится там
+                }
             }
+        }
+        "school" -> Sources(model)
+        else -> {
+            if (model.history.isEmpty()) Muted("Здесь появятся упражнения и оценки, полученные на этом телефоне.")
+            History(model.history, "study-history.md", model::export)
         }
     }
 }
@@ -58,10 +87,14 @@ fun StudyTab(model: StudyModel) {
 // --- занятие ---
 
 @Composable
-private fun Learn(model: StudyModel) {
-    model.step?.let { CurrentStep(model, it) }
+private fun SubjectChoice(model: StudyModel) =
+    Choice(model.subjects.orEmpty().map { it.id to it.name }, model.subjectId) { model.subjectId = it }
+
+@Composable
+private fun Learn(model: StudyModel, boss: Boolean, onBoss: (Boolean) -> Unit) {
+    if (!boss) model.step?.let { CurrentStep(model, it) }
     Section("Предмет") {
-        Choice(model.subjects.orEmpty().map { it.id to it.name }, model.subjectId) { model.subjectId = it }
+        SubjectChoice(model)
         Action("Обновить", enabled = model.busy == null, onClick = model::refresh)
     }
     val subject = model.subject ?: return
@@ -69,7 +102,20 @@ private fun Learn(model: StudyModel) {
         Notice("Для этого предмета на сервере ещё нет графа понятий, поэтому занятия недоступны.")
         return
     }
+    Choice(ACTIVITIES, if (boss) BOSS else model.activity) {
+        onBoss(it == BOSS)
+        if (it != BOSS) model.activity = it
+    }
+    if (boss) {
+        BossFight(model, subject)
+        return
+    }
+    when (model.activity) {
+        FLAW_HUNT -> Muted("В чужом решении спрятана одна ошибка. Назови её тип и исправь.")
+        RAID -> Muted("До трёх пробелов подряд: сначала перепроверка, потом самые слабые темы.")
+    }
     Primary("Следующий шаг", model.busy == null) { model.nextStep(subject.id, null) }
+    UnderTheHood(model.telemetry, subject.id) { id -> subject.concepts.find { it.id == id }?.name ?: id }
     Section("Темы") { subject.concepts.forEach { ConceptRow(model, subject, it) } }
 }
 
@@ -81,9 +127,11 @@ private fun ConceptRow(model: StudyModel, subject: Subject, concept: Concept) = 
     }
     ScaleBar(concept.mastery.toFloat())
     concept.recheck?.let { Muted("Перепроверка: ${it.reason}") }
+    concept.engine?.takeIf { it.attempts > 0 }?.let { Muted(describe(it)) }
     if (concept.outsideProgram) Muted("Gemini не нашёл тему в программе")
     Actions {
-        Action("Заниматься", enabled = model.busy == null) { model.nextStep(subject.id, concept.id) }
+        // Рейд выбирает темы сам, поэтому у выбранной темы остаётся обычный шаг или поиск ошибки.
+        Action("Заниматься", enabled = model.busy == null) { model.nextStep(subject.id, concept.id, if (model.activity == RAID) STANDARD else model.activity) }
         Action("Дневник", enabled = model.busy == null) { model.openDiary(subject.id, concept.id, concept.name) }
     }
 }
@@ -92,6 +140,8 @@ private fun ConceptRow(model: StudyModel, subject: Subject, concept: Concept) = 
 private fun CurrentStep(model: StudyModel, step: Step) = Section(step.name ?: "Шаг") {
     when (step.status) {
         "completed" -> Text("Все темы предмета закрыты.")
+        "rest" -> Rest(model.busy == null) { model.nextStep(step.subject, null, ignoreFatigue = true) }
+        "no_gaps" -> Text("Пробелов нет: рейд появится, когда что-то забудется или не получится.")
         "blocked" -> {
             Text("Сначала нужны темы из других предметов:")
             step.requires.forEach { Text("• $it") }
@@ -109,12 +159,24 @@ private fun CurrentStep(model: StudyModel, step: Step) = Section(step.name ?: "�
                 Notice("До темы «${step.requestedConcept}» не закрыта эта: начинаем с неё.")
             }
             Muted("Режим: ${step.mode}, внимание на: ${step.dimension}")
+            step.decision?.let { Muted(describe(it)) }
+            if (model.tooEarly) Notice("Тема для тебя новая, поэтому сначала обычный шаг. Искать ошибки можно со следующего.")
             if (step.status == "disputed") Notice("Gemini нашёл ошибки в упражнении, поэтому оно отклонено. Запроси новый шаг.")
             MarkdownText(step.toMarkdown().substringAfter('\n'))
         }
     }
     val graded = model.graded
+    val names = model.subjects?.find { it.id == step.subject }?.concepts.orEmpty().associate { it.id to it.name }
+    (graded?.raid ?: step.raid)?.let { raid -> RaidProgress(raid) { names[it] ?: it } }
     if (step.stepId != null && graded?.status != "graded") {
+        step.errorTags?.let { tags ->
+            Text("Какая здесь ошибка?")
+            Choice(tags.keys.map { it to label(it) }, model.errorTag) { model.errorTag = it }
+        }
+        model.hint?.let { Notice(it) }
+        if (step.hintAvailable && model.hint == null) {
+            Action("Подсказка: ответ с ней весит меньше", enabled = model.busy == null, onClick = model::showHint)
+        }
         Input(model.answer, "Твой ответ", lines = 4) { model.answer = it }
         Primary("Отправить ответ", model.busy == null, onClick = model::sendAnswer)
     }
@@ -122,6 +184,7 @@ private fun CurrentStep(model: StudyModel, step: Step) = Section(step.name ?: "�
         Verdict(Verification.of(graded.verification))
         MarkdownText(graded.toMarkdown().substringAfter('\n'))
         Text("Мастерство: ${percent(graded.mastery)}${if (graded.closed) ", тема закрыта" else ""}")
+        graded.engine?.let { Muted(describe(it)) }
     }
     Action("Убрать", onClick = model::closeStep)
 }
@@ -155,7 +218,7 @@ private val REASONS = mapOf(
 )
 
 @Composable
-private fun School(model: StudyModel) {
+private fun Sources(model: StudyModel) {
     Section("Источники") {
         val loaded = model.sync
         if (loaded == null) Muted("Состояние ещё не загружено")

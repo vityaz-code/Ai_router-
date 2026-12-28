@@ -53,6 +53,7 @@ class DepartmentApi:
 
 
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
+STUDY_METERED = ("step", "answer", "boss", "boss/answer", "languages/step", "languages/answer")
 APIS = {
     "coding": DepartmentApi(
         re.compile(rf"projects|tasks|tasks/{NAME}|diaries|diaries/{NAME}(/entries)?"),
@@ -60,9 +61,13 @@ APIS = {
         {"tasks": 1800},  # до трёх последовательных вызовов моделей
     ),
     "study": DepartmentApi(
-        re.compile(rf"subjects|sync|quarantine|step|answer|diaries/{NAME}/{NAME}"),
-        {"step": "/internal/study/step/reserve", "answer": "/internal/study/answer/reserve"},
-        {"step": 1800, "answer": 1800, "sync": 300},
+        re.compile(
+            rf"subjects|sync|quarantine|step|hint|answer|boss|boss/answer|telemetry|tree/{NAME}"
+            rf"|diaries/{NAME}/{NAME}"
+            rf"|languages|languages/(step|hint|answer)|languages/diaries/(es|fr|en)/{NAME}"
+        ),
+        {path: f"/internal/study/{path}/reserve" for path in STUDY_METERED},
+        dict.fromkeys(STUDY_METERED, 1800) | {"sync": 300},
     ),
 }
 

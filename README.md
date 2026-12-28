@@ -1,6 +1,6 @@
-# ai-hub, этап 6
+# ai-hub, этап 8
 
-Три изолированных отдела (coding, study, daily), роутинг в Claude, OpenAI и Gemini с ротацией аккаунтов, обязательный фактчекинг через Gemini, квоты и SSE. У coding есть изолированные проекты, дневники и запуск задач: [departments/coding/README.md](departments/coding/README.md). У study - предметы французской программы, синхронизация с PRONOTE, Classroom и почтой, адаптивное обучение: [departments/study/README.md](departments/study/README.md). Для телефона есть Android-клиент: [mobile-app/README.md](mobile-app/README.md).
+Три изолированных отдела (coding, study, daily), роутинг в Claude, OpenAI и Gemini с ротацией аккаунтов, обязательный фактчекинг через Gemini, квоты и SSE. У coding есть изолированные проекты, дневники и запуск задач: [departments/coding/README.md](departments/coding/README.md). У study - предметы французской программы, синхронизация с PRONOTE, Classroom и почтой, адаптивное обучение и отдельный языковой трек (es, fr, en): [departments/study/README.md](departments/study/README.md). Для телефона есть Android-клиент: [mobile-app/README.md](mobile-app/README.md).
 
 ```
 клиент -> 127.0.0.1:8080 gateway -+- coding_net - router-coding - coding_egress -> API провайдеров
@@ -147,6 +147,8 @@ curl -sN http://127.0.0.1:8080/v1/chat/completions \
 ## Квоты
 
 `config/quotas.yaml`: суточный бюджет в токенах (сутки по UTC) и доли 50/35/15. Считаются вход и выход всех провайдеров вместе с фактчекингом. Перед вызовом router резервирует худший случай (оценка входа + `max_output_tokens`), после - записывает фактический расход. Поэтому 429 может прийти чуть раньше полного исчерпания доли; помогает меньший `max_tokens`. Оценка входа приблизительная, и последний запрос может немного выйти за лимит.
+
+`sublimits` ограничивает часть доли: у study на языки уходит не больше 40%, остальное всегда доступно школе.
 
 `burst.enabled: true` разрешает занимать неиспользованное у других отделов, кроме `reserve_percent` их доли. Общий бюджет при этом не превышается, но отдел, у которого заняли, получит в этот день меньше своей доли.
 

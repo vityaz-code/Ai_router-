@@ -18,6 +18,11 @@ ANSWERS = {
     # Один ответ на оба запроса: и шаг, и оценка находят в нём свои блоки.
     "study": "<question>\nQ\n</question>\n<expected>\nE\n</expected>\n"
     "<scores>\nmethode: 0.5\n</scores>\n<feedback>\nBien\n</feedback>",
+    # Gemini подтверждает всё, поэтому доступна контрольная. Здесь же языки.
+    "modes": "<explanation>\nX\n</explanation>\n<question>\nQ\n</question>\n<expected>\nE\n</expected>\n"
+    "<hint>\nH\n</hint>\n<scores>\nmethode: 0.9\nexactitude: 0.9\nusage: 0.8\nproduction: 0.7\n"
+    "calcul_litteral: 0.9\nprobabilites: 0.4\n</scores>\n<feedback>\nBien\n</feedback>\n"
+    "<error_tag>\ncalcul\n</error_tag>",
     "daily": None,
     "admin": None,
 }

@@ -8,6 +8,7 @@
 # издателей и учителей (список - в departments/study/README.md, раздел «Граф maths»).
 # Спорное понятие ученику не навредит: перед каждым шагом Gemini сверяет его с программой.
 version: 1
+formats: [proof_first, counterexample, code_analogy, drill]
 concepts:
   calcul_litteral:
     name: "Calcul littéral : développer, factoriser, identités remarquables"

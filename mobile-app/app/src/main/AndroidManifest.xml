@@ -3,6 +3,13 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Без этого Android 11+ не покажет приложению установленные голоса. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <!-- Токены и история не должны уйти в облачную копию или на другой телефон. -->
     <application
         android:name=".HubApp"

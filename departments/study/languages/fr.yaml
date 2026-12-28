@@ -1,0 +1,31 @@
+# Французский, B2: ученик говорит правильно, но книжно. Цель - живая речь и чувство регистра.
+version: 1
+name: Французский
+level: B2
+locale: fr-FR
+explain_in: français
+queue: [error, due, new]
+new_per_day: 3
+srs: {first: 2, second: 5, ease: 2.3}
+approach: |
+  Pars d'une phrase simple et correcte et montre comment un francophone la dirait vraiment, à l'oral,
+  selon la situation. Donne toujours le registre et la nuance : ce que la nouvelle phrase ajoute,
+  retire ou risque. N'écris jamais qu'un tour est « mieux » dans l'absolu.
+variants: true               # после ответа - фразы в разных регистрах с разницей в оттенке
+formats:
+  upgrade: une phrase simple à reformuler dans un français parlé naturel, avec une situation précise
+  nuance_diff: deux ou trois variantes proches ; l'élève dit ce qui change et laquelle il choisirait
+  register_switch: la même idée à dire à un ami, puis à un professeur ou à un employeur
+items:
+  negation_orale: {title: "Négation à l'oral : chute du « ne »", about: "je ne sais pas → je sais pas"}
+  on_nous: {title: "« On » à la place de « nous »", about: "accords et registre"}
+  questions_orales: {title: "Questions à l'oral", about: "intonation, est-ce que, mot interrogatif à la fin"}
+  dislocation: {title: "Dislocation : « Ce film, je l'ai adoré »", about: "mettre le thème en avant", requires: [negation_orale]}
+  mise_en_relief: {title: "Mise en relief : « ce qui…, c'est… »", about: "insister sans hausser le ton", requires: [dislocation]}
+  connecteurs_oraux: {title: "Du coup, en fait, bref, quand même", about: "enchaîner naturellement"}
+  attenuer: {title: "Atténuer : « c'est pas terrible », « un peu »", about: "critiquer sans blesser", requires: [negation_orale]}
+  intensifier: {title: "Intensifier : hyper, carrément, vachement", about: "force et registre de chaque mot"}
+  demander: {title: "Demander sans brusquer", about: "tu pourrais…, ça te dérange si…", requires: [questions_orales]}
+  reagir: {title: "Réagir : ah bon, tu m'étonnes, n'importe quoi", about: "montrer qu'on écoute", requires: [connecteurs_oraux]}
+  desaccord: {title: "Ne pas être d'accord", about: "du doute poli au refus net", requires: [attenuer, reagir]}
+  familier: {title: "Familier courant : reconnaître et doser", about: "boulot, truc, mec ; où cela passe mal", requires: [intensifier]}

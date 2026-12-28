@@ -56,7 +56,50 @@ fun Graded.toMarkdown(): String = buildString {
     if (status == "disputed") appendLine("\nОценка отклонена, мастерство не изменилось. На вопрос можно ответить ещё раз.")
     if (verification != "verified") answerCheck.notes?.let { appendLine("\n$it") }
     gap?.let { appendLine("\nПробел: `$it`") }
+    flaw?.let { appendLine("\n" + if (it.found) "Тип ошибки назван верно: ${label(it.planted)}." else "В решении была другая ошибка: ${label(it.planted)}.") }
 }.trim()
+
+/** names - названия тем: сервер присылает только их id. */
+fun BossResult.toMarkdown(names: Map<String, String> = emptyMap()): String = buildString {
+    appendLine("**${Verification.of(verification).label}**")
+    points?.let { appendLine("\n**${number(it)} / 20**") }
+    scores?.forEach { (name, score) -> appendLine("- ${names[name] ?: name}: ${percent(score)}") }
+    feedback?.let { appendLine("\n$it") }
+    if (!onTime) appendLine("\nРабота сдана после срока: она оценена, но победой не считается.")
+    if (status == "disputed") appendLine("\nОценка отклонена, мастерство не изменилось. Работу можно сдать ещё раз.")
+    if (verification != "verified") answerCheck.notes?.let { appendLine("\n$it") }
+}.trim()
+
+private val LABELS = mapOf(
+    // форматы школы
+    "proof_first" to "сначала доказательство", "counterexample" to "контрпример",
+    "code_analogy" to "аналогия с кодом", "drill" to "серия коротких",
+    // форматы языков
+    "pattern" to "конструкция", "micro_dialogue" to "мини-диалог", "assembly" to "собрать фразу",
+    "upgrade" to "сказать живее", "nuance_diff" to "разница оттенков", "register_switch" to "сменить регистр",
+    "output_loop" to "ответить самому", "constraint" to "с условием", "shadowing" to "повтор вслух",
+    "error_review" to "своя ошибка",
+    // занятия
+    "standard" to "шаг", "flaw_hunt" to "поиск ошибки", "raid" to "рейд", "boss" to "контрольная",
+    "step" to "шаг", "error" to "своя ошибка",
+    // ошибки
+    "hypothese" to "условие применения", "methode" to "метод", "definition" to "определение", "logique" to "логика",
+    "calcul" to "вычисление", "lecture" to "прочтение задания", "redaction" to "оформление",
+    "accord" to "согласование", "temps" to "время глагола", "ordre" to "порядок слов", "article" to "артикль или предлог",
+    "lexique" to "слово", "faux_ami" to "ложный друг", "registre" to "регистр", "orthographe" to "орфография",
+    // оценки языков
+    "exactitude" to "правильность", "usage" to "естественность", "production" to "самостоятельность",
+)
+
+/** Название по-русски. Незнакомое показывается как есть: сервер может быть новее приложения. */
+fun label(id: String): String = LABELS[id] ?: id
+
+/** 14.0 -> "14", 14.5 -> "14,5". */
+fun number(value: Double): String =
+    if (value % 1.0 == 0.0) value.toInt().toString() else value.toString().replace('.', ',')
+
+/** Остаток времени "23:59". */
+fun countdown(seconds: Long): String = seconds.coerceAtLeast(0).let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" }
 
 fun percent(value: Double) = "${(value * 100).toInt()}%"
 

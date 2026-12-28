@@ -1,14 +1,18 @@
 package dev.aihub.mobile
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.aihub.core.ActiveTimer
 import dev.aihub.core.Admin
 import dev.aihub.core.AdminApi
 import dev.aihub.core.ApiException
 import dev.aihub.core.ApiJson
 import dev.aihub.core.Attachment
+import dev.aihub.core.Boss
+import dev.aihub.core.BossResult
 import dev.aihub.core.CodingApi
 import dev.aihub.core.ConnectionApi
 import dev.aihub.core.Connections
@@ -18,6 +22,7 @@ import dev.aihub.core.DailyMessage
 import dev.aihub.core.Decision
 import dev.aihub.core.Department
 import dev.aihub.core.Endpoint
+import dev.aihub.core.FLAW_HUNT
 import dev.aihub.core.Field
 import dev.aihub.core.Form
 import dev.aihub.core.Graded
@@ -28,7 +33,9 @@ import dev.aihub.core.Provider
 import dev.aihub.core.ProviderStatus
 import dev.aihub.core.QuarantineEntry
 import dev.aihub.core.School
+import dev.aihub.core.STANDARD
 import dev.aihub.core.SchoolStatus
+import dev.aihub.core.SkillTree
 import dev.aihub.core.Step
 import dev.aihub.core.Stored
 import dev.aihub.core.StudyApi
@@ -36,6 +43,7 @@ import dev.aihub.core.Subject
 import dev.aihub.core.SyncReport
 import dev.aihub.core.TaskRequest
 import dev.aihub.core.TaskResult
+import dev.aihub.core.Telemetry
 import dev.aihub.core.Token
 import dev.aihub.core.describe
 import dev.aihub.core.toMarkdown
@@ -55,7 +63,7 @@ import kotlinx.coroutines.withContext
 data class OpenDiary(val id: String, val title: String, val text: String)
 
 /** Для чтения при создании моделей: сбой Keystore не должен ронять запуск. */
-private fun <T> ifKeyWorks(read: () -> T?): T? = try {
+internal fun <T> ifKeyWorks(read: () -> T?): T? = try {
     read()
 } catch (_: KeyUnavailable) {
     null
@@ -193,7 +201,7 @@ class ConnectionModel(app: HubApp) : Model(app) {
     }
 
     fun wipe() = run("Стираю данные") {
-        val models = listOf(app.accounts, app.coding, app.study, app.daily)
+        val models = listOf(app.accounts, app.coding, app.study, app.languages, app.daily)
         try {
             // Сначала останавливаются все отделы: иначе ответ, пришедший позже, снова лёг бы на диск.
             withContext(Dispatchers.Main) {
@@ -219,6 +227,7 @@ class ConnectionModel(app: HubApp) : Model(app) {
         app.accounts.forget()
         app.coding.forget()
         app.study.forget()
+        app.languages.forget()
         app.daily.forget()
     }
 }
@@ -491,6 +500,28 @@ class StudyModel(app: HubApp) : Model(app) {
     var history by mutableStateOf<List<HistoryEntry>>(emptyList())
         private set
 
+    var activity by mutableStateOf(STANDARD)
+    /** Flaw Hunt: какой тип ошибки выбрал ученик. */
+    var errorTag by mutableStateOf<String?>(null)
+    var hint by mutableStateOf<String?>(null)
+        private set
+    /** Просили поиск ошибки, но тема новая, и сервер начал с обычного шага. */
+    var tooEarly by mutableStateOf(false)
+        private set
+    /** null и у старого сервера: без телеметрии занятия работают как раньше. */
+    var telemetry by mutableStateOf<Telemetry?>(null)
+        private set
+    var tree by mutableStateOf<SkillTree?>(null)
+        private set
+    var boss by mutableStateOf<Boss?>(null)
+        private set
+    var bossEndsAt by mutableLongStateOf(0) // по часам app.elapsed()
+        private set
+    var bossAnswer by mutableStateOf("")
+    var bossResult by mutableStateOf<BossResult?>(null)
+        private set
+    val timer = ActiveTimer(app::elapsed)
+
     val subject get() = subjects?.find { it.id == subjectId }
 
     private fun storedStep() = ifKeyWorks { app.storage.study.get(STEP) }?.let { ApiJson.decodeFromString<Step>(it) }
@@ -510,6 +541,12 @@ class StudyModel(app: HubApp) : Model(app) {
         level = loaded.level
         // Сначала предметы, по которым есть граф и можно заниматься.
         subjects = loaded.subjects.sortedBy { it.concepts.isEmpty() }
+        telemetry = try {
+            api.telemetry()
+        } catch (e: ApiException) {
+            if (e.status == 404) null else throw e
+        }
+        tree?.let { tree = api.tree(it.subject) } // открытая карта не должна отставать
     }
 
     private suspend fun loadSchool(api: StudyApi) {
@@ -530,11 +567,13 @@ class StudyModel(app: HubApp) : Model(app) {
         loadSchool(api)
     }
 
-    fun nextStep(subject: String, concept: String?) = run("Готовлю шаг. Это может занять пару минут") {
+    fun nextStep(subject: String, concept: String?, kind: String = activity, ignoreFatigue: Boolean = false) = run("Готовлю шаг. Это может занять пару минут") {
         val api = api()
         val since = app.storage.study.generation
-        val next = api.step(subject, concept)
+        val next = api.step(subject, concept, kind, ignoreFatigue)
         setCurrent(next, since)
+        tooEarly = kind == FLAW_HUNT && next.status == "step" && next.activity == STANDARD
+        if (next.stepId != null) timer.start()
         when (next.status) {
             "step" -> remember("${next.name}: exercice", next.toMarkdown(), since)
             "not_in_program" -> remember("${next.name}: hors programme", next.toMarkdown(), since)
@@ -546,10 +585,11 @@ class StudyModel(app: HubApp) : Model(app) {
         val current = requireNotNull(step)
         val text = answer.trim()
         require(text.isNotEmpty()) { "Напиши ответ" }
+        require(current.errorTags == null || errorTag != null) { "Выбери тип ошибки" }
         val api = api()
         val since = app.storage.study.generation
         val result = try {
-            api.answer(current, text)
+            api.answer(current, text, timer.elapsed, errorTag.takeIf { current.errorTags != null })
         } catch (e: ApiException) {
             // Вопрос уже закрыт: ответ учтён раньше или запрошен другой шаг.
             if (e.status == 409 && "not pending" in e.detail) app.storage.study.put(STEP, null, since)
@@ -558,11 +598,46 @@ class StudyModel(app: HubApp) : Model(app) {
         graded = result
         remember("${current.name}: réponse", "$text\n\n${result.toMarkdown()}", since)
         if (result.status == "graded") {
+            timer.stop()
             app.storage.study.put(STEP, null, since)
             answer = ""
         }
         loadSubjects(api)
     }
+
+    fun showHint() = run("Открываю подсказку") { hint = api().hint(requireNotNull(step)).hint }
+
+    fun openTree(subject: String) = run("Загружаю карту") { tree = api().tree(subject) }
+
+    /** Отсчёт ведёт сервер, телефон показывает остаток, полученный вместе с заданием. */
+    fun startBoss(subject: String, ignoreFatigue: Boolean = false) = run("Готовлю контрольную. Это может занять пару минут") {
+        val since = app.storage.study.generation
+        val next = api().boss(subject, ignoreFatigue)
+        if (next.bossId != boss?.bossId) bossAnswer = ""
+        boss = next
+        bossResult = null
+        bossEndsAt = app.elapsed() + next.secondsLeft * 1000
+        if (next.status == "boss") remember("Контрольная: ${subjectName(subject)}", next.question.orEmpty(), since)
+    }
+
+    fun sendBoss() = run("Проверяю контрольную. Это может занять пару минут") {
+        val current = requireNotNull(boss)
+        val text = bossAnswer.trim()
+        require(text.isNotEmpty()) { "Напиши ответ" }
+        val api = api()
+        val since = app.storage.study.generation
+        val result = api.answerBoss(current, text)
+        bossResult = result
+        remember("Контрольная: ${subjectName(current.subject)}, ответ", "$text\n\n${result.toMarkdown(current.names)}", since)
+        if (result.status == "graded") bossAnswer = ""
+        loadSubjects(api)
+    }
+
+    fun closeBoss() {
+        boss = null; bossResult = null; bossAnswer = ""
+    }
+
+    fun subjectName(id: String) = subjects?.find { it.id == id }?.name ?: id
 
     fun openDiary(subject: String, concept: String, name: String) = run("Открываю дневник") {
         val text = requireNotNull(api().diary(subject, concept)) { "По теме «$name» ещё не было занятий" }
@@ -571,14 +646,21 @@ class StudyModel(app: HubApp) : Model(app) {
 
     fun closeStep() {
         app.storage.study.put(STEP, null)
+        timer.stop()
         step = null
+        hint = null
+        errorTag = null
         graded = null
         answer = ""
     }
 
     private fun setCurrent(next: Step, since: Int) {
-        app.storage.study.put(STEP, ApiJson.encodeToString(next), since)
+        // Совет отдохнуть и "пробелов нет" верны только сейчас, после перезапуска они устареют.
+        val lasting = next.status != "rest" && next.status != "no_gaps"
+        app.storage.study.put(STEP, ApiJson.encodeToString(next).takeIf { lasting }, since)
         step = next
+        hint = null
+        errorTag = null
         graded = null
         answer = ""
     }
@@ -593,6 +675,9 @@ class StudyModel(app: HubApp) : Model(app) {
     fun forget() {
         subjects = null; subjectId = null; sync = null; lastRun = null; quarantine = emptyList()
         step = null; graded = null; answer = ""; diary = null; history = emptyList()
+        activity = STANDARD; hint = null; errorTag = null; telemetry = null; tree = null; tooEarly = false
+        timer.stop()
+        closeBoss()
     }
 
     private companion object {

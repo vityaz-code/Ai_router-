@@ -26,6 +26,15 @@ class NotFound(Exception):
     pass
 
 
+def plain_folder(path: Path) -> Path:
+    """Создаёт папку отдела study. Симлинк на чужую папку отклоняется."""
+    path.mkdir(parents=True, exist_ok=True)
+    for part in (path.parent, path):
+        if not stat.S_ISDIR(os.lstat(part).st_mode):
+            raise InvalidPath(f"not a plain directory: {path.parent.name}/{path.name}")
+    return path
+
+
 def check_name(name: str) -> str:
     if not NAME.fullmatch(name):
         raise InvalidPath("name must match [A-Za-z0-9][A-Za-z0-9_-]{0,63}")

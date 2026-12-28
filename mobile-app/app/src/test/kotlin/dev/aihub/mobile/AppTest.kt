@@ -270,6 +270,192 @@ class AppTest {
         assertNull(app.storage.study.get("step"))
     }
 
+    private fun maths() {
+        click("Study")
+        wait("Mathématiques")
+        click("Mathématiques")
+    }
+    private fun sent(path: String) = requests().single { it.target == path && it.method == "POST" }.body!!.utf8()
+
+    @Test
+    fun `flaw hunt asks for the error type and reports active time`() {
+        maths()
+        click("Найти ошибку")
+        click("Следующий шаг")
+        wait("Тема для тебя новая") // ответ сервера - обычный шаг
+        requests()
+        gateway.replies["POST /v1/study/step"] = """{"status":"step","subject":"maths","concept":"derivation","name":"Dérivation",
+            "mode":"reprise","dimension":"transfert","step_id":"0123456789ab","explanation":"x","question":"Trouver l'erreur.",
+            "program_check":{"status":"verified"},"verification":"verified","activity":"flaw_hunt","hint_available":true,
+            "decision":{"format":"counterexample","tier":3,"error_tag":null,"tired":true},
+            "error_tags":{"calcul":"счёт","hypothese":"условие"}}"""
+        gateway.replies["POST /v1/study/hint"] = """{"hint":"Regarde le signe","verification":"verified"}"""
+        gateway.replies["POST /v1/study/answer"] = """{"status":"graded","subject":"maths","concept":"derivation","scores":{"transfert":0.5},
+            "feedback":"Non.","gap":null,"answer_check":{"status":"verified"},"verification":"verified","mastery":0.5,"closed":false,
+            "error_tag":"calcul","flaw":{"planted":"calcul","found":false}}"""
+        click("Следующий шаг")
+        wait("Какая здесь ошибка?")
+        screen.onNodeWithText("Ты устал, поэтому на ступень проще", substring = true).assertExists()
+        shot("study-flaw")
+        type("Твой ответ", "signe")
+        click("Отправить ответ")
+        wait("Выбери тип ошибки")
+        click("Подсказка: ответ с ней весит меньше")
+        wait("Regarde le signe")
+        app.clock.addAndGet(30_000)
+        screen.activityRule.scenario.moveToState(Lifecycle.State.CREATED) // свёрнуто: время не идёт
+        app.clock.addAndGet(600_000)
+        screen.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        app.clock.addAndGet(15_000)
+        click("условие применения")
+        click("Отправить ответ")
+        wait("В решении была другая ошибка: вычисление")
+        val requests = requests().associate { it.target to it.body?.utf8().orEmpty() }
+        assertEquals("""{"subject":"maths","activity":"flaw_hunt"}""", requests["/v1/study/step"])
+        assertTrue(requests["/v1/study/answer"]!!, """"latency_ms":45000,"error_tag":"hypothese"""" in requests["/v1/study/answer"]!!)
+    }
+
+    @Test
+    fun `raid shows its targets and rest is only advice`() {
+        gateway.replies["POST /v1/study/step"] = """{"status":"rest","subject":"maths"}"""
+        maths()
+        click("Рейд")
+        click("Следующий шаг")
+        wait("пора сделать перерыв")
+        assertNull(app.storage.study.get("step"))
+        requests()
+        gateway.replies["POST /v1/study/step"] = """{"status":"step","subject":"maths","concept":"derivation","name":"Dérivation",
+            "step_id":"0123456789ab","explanation":"x","question":"Q","verification":"verified","activity":"raid",
+            "raid":{"targets":[{"concept":"derivation","reason":"recheck","done":false},{"concept":"calcul_litteral","reason":"weak","done":true}],
+            "done":1,"total":2}}"""
+        click("Продолжить всё равно")
+        wait("Рейд: закрыто 1 из 2")
+        screen.onNodeWithText("Dérivation: перепроверка").assertExists()
+        assertEquals("""{"subject":"maths","activity":"raid","ignore_fatigue":true}""", sent("/v1/study/step"))
+        shot("study-raid")
+    }
+
+    @Test
+    fun `map hides what is in the fog`() {
+        maths()
+        click("Контрольная")
+        click("Карта")
+        wait("В тумане ещё тем: 7")
+        screen.onNodeWithText("Сначала: Dérivation").assertExists()
+        screen.onAllNodesWithText("Заниматься").assertCountEquals(2) // закрытую предпосылками тему не начать
+        shot("study-map")
+        click("Заниматься")
+        wait("Calculer") // шаг открылся на первом виде
+    }
+
+    @Test
+    fun `boss fight runs against the clock`() {
+        maths()
+        click("Контрольная")
+        click("Сдвинь, чтобы начать")
+        wait("Осталось 24:00")
+        screen.onNodeWithText("[UNVERIFIED] не проверено").assertExists()
+        shot("study-boss")
+        type("Твоя работа", "f'(x) = 2x")
+        app.clock.addAndGet(24 * 60_000)
+        screen.mainClock.advanceTimeBy(1_100)
+        wait("Время вышло")
+        click("Сдвинь, чтобы сдать")
+        wait("13 / 20")
+        screen.onNodeWithText("Dérivation: 40%", substring = true).assertExists()
+        wait("На перепроверку ушли темы: Dérivation")
+        shot("study-boss-result")
+        gateway.replies["POST /v1/study/boss"] = """{"status":"locked","subject":"maths","needed":2,"ready":1}"""
+        click("Убрать")
+        click("Сдвинь, чтобы начать")
+        wait("Нужно хотя бы 2 темы с проверенным ответом, пока есть 1")
+    }
+
+    @Test
+    fun `telemetry is shown under the hood`() {
+        maths()
+        wait("Дней подряд: 4, лучшая серия: 9")
+        screen.onNodeWithText("Заметна усталость").assertExists()
+        click("Показать числа")
+        wait("Усталость 41%")
+        screen.onNodeWithText("45%, поиск ошибки, контрпример, сложность 3, 2 мин, с подсказкой, ошибка: вычисление, [UNVERIFIED]").assertExists()
+        screen.onNodeWithContentDescription("Вес формата сначала доказательство").performScrollTo()
+        shot("study-telemetry")
+    }
+
+    @Test
+    fun `languages live apart from the school`() {
+        click("Study")
+        wait("Mathématiques")
+        click("Языки")
+        wait("Español")
+        click("Español")
+        click("собрать фразу")
+        click("Дальше")
+        wait("Собери")
+        screen.onNodeWithText("[UNVERIFIED] не проверено").assertExists()
+        assertEquals("""{"language":"es","format":"assembly"}""", sent("/v1/study/languages/step"))
+        click("Quiero")
+        click("agua")
+        shot("languages-step")
+        assertEquals("Quiero agua", app.languages.answer)
+        click("Убрать последнее слово")
+        assertEquals("Quiero", app.languages.answer)
+        click("agua")
+        click("Подсказка: ответ с ней весит меньше")
+        wait("Начни с глагола")
+        click("Отправить ответ")
+        wait("Quisiera agua")
+        wait("Следующее повторение: 2026-12-29")
+        shot("languages-graded")
+        assertNull(app.storage.languages.get("step"))
+
+        assertTrue("Quiero agua" in app.languages.export())
+        assertTrue(app.storage.study.history().isEmpty())
+        assertFalse("Quiero" in app.study.export())
+        assertNull(app.study.step)
+
+        click("Конструкции")
+        wait("Сначала: Quiero + infinitivo")
+        shot("languages-items")
+        gateway.replies["POST /v1/study/languages/step"] = """{"status":"step","language":"en","item":"querer","title":"Third",
+            "kind":"due","locale":"en-US","step_id":"feedfeedfeed","explanation":"","question":"Repeat, then write your own.",
+            "speak":"I figured it out.","tokens":[],"verification":"verified"}"""
+        click("Занятие")
+        click("Дальше")
+        wait("I figured it out.")
+        screen.onNodeWithText("Прослушать").assertExists()
+        shot("languages-speak")
+        click("Убрать")
+        click("Конструкции")
+        gateway.replies["POST /v1/study/languages/step"] = """{"status":"done_today","language":"es","next_due":"2026-12-30"}"""
+        click("Занятие")
+        click("Дальше")
+        wait("На сегодня всё.")
+        click("Лицей")
+        wait("Mathématiques")
+    }
+
+    @Test
+    @Config(qualifiers = "+night")
+    fun `languages in the dark`() {
+        click("Study")
+        click("Языки")
+        wait("Español")
+        click("Español")
+        wait("К повторению: 1")
+        shot("languages-dark")
+    }
+
+    @Test
+    fun `an older server without telemetry still gives lessons`() {
+        for (path in listOf("telemetry", "languages")) gateway.replies.remove("GET /v1/study/$path")
+        maths()
+        click("Следующий шаг")
+        wait("Calculer")
+        screen.onAllNodesWithText("Под капотом").assertCountEquals(0)
+    }
+
     @Test
     fun `open question survives restart`() {
         click("Study")

@@ -32,6 +32,7 @@ class TestApp : HubApp() {
     override fun vaultKey(owner: Owner) = keystoreFailure?.let { throw it } ?: keys.getValue(owner)
     override fun forgetKeys() = Unit
     override fun now() = clock.get()
+    override fun elapsed() = clock.get()
 }
 
 fun tokenOf(owner: Owner) = "${owner.id}-token-".padEnd(40, 'x')
@@ -113,6 +114,47 @@ class FakeGateway : Dispatcher() {
             "scores":{"methode":0.8},"feedback":"Bonne méthode.","gap":null,
             "answer_check":{"status":"verified","reason":null,"notes":null},
             "verification":"verified","mastery":0.6,"closed":false}"""
+        val engine = """{"tier":3,"attempts":4,"hints":1,"latency_ms":95000,"error_tags":{"calcul":1.8}}"""
+        val fatigue = """{"level":"tired","score":0.41,"minutes":52,"quality_drop":0.2,"latency_ratio":1.3,"break_until":null}"""
+        replies["GET /v1/study/telemetry"] = """{"streak_days":4,"best_streak":9,"fatigue":$fatigue,
+            "format_weights":{"maths":{"proof_first":1.4,"counterexample":0.8,"code_analogy":1.0,"drill":1.0}},
+            "recent":[{"at":"x","scope":"maths","item":"derivation","activity":"flaw_hunt","format":"counterexample","tier":3,
+              "quality":0.45,"verified":false,"hint_used":true,"latency_ms":95000,"error_tag":"calcul"}]}"""
+        replies["GET /v1/study/tree/maths"] = """{"subject":"maths","nodes":[
+            {"id":"calcul_litteral","name":"Calcul littéral","level":"seconde","state":"closed","layer":0,"requires":[],"missing":[],"mastery":0.92,"tier":3},
+            {"id":"derivation","name":"Dérivation","level":"premiere","state":"recheck","layer":1,"requires":["calcul_litteral"],"missing":[],"mastery":0.4,"tier":2},
+            {"id":"variations","name":"Variations","level":"premiere","state":"locked","layer":2,"requires":["derivation"],"missing":["derivation"],"mastery":0.0,"tier":2}],
+            "fog":7}"""
+        replies["POST /v1/study/boss"] = """{"status":"boss","subject":"maths","boss_id":"abcdefabcdef",
+            "concepts":[{"id":"calcul_litteral","name":"Calcul littéral"},{"id":"derivation","name":"Dérivation"}],
+            "question":"**Exercice 1.** Étudier les variations de f.","points":20,"pass_points":12,"seconds":1440,"seconds_left":1440,
+            "verification":"[UNVERIFIED]"}"""
+        replies["POST /v1/study/boss/answer"] = """{"status":"graded","subject":"maths","scores":{"derivation":0.4,"calcul_litteral":0.9},
+            "points":13.0,"feedback":"La dérivée est fausse.","on_time":true,"defeated":false,"recheck":["derivation"],
+            "answer_check":{"status":"verified","reason":null,"notes":null},"verification":"verified"}"""
+        fun item(id: String, title: String, missing: String?, attempts: Int) = """{"id":"$id","title":"$title","about":"желания и планы",
+            "missing":${missing?.let { "\"$it\"" }},"mastery":${if (attempts > 0) 0.6 else 0.0},"closed":false,"dimensions":{},
+            "srs":${if (attempts > 0) """{"interval":2,"due":"2026-12-30","reps":2,"lapses":1}""" else "null"},
+            "engine":{"tier":2,"attempts":$attempts,"hints":0,"latency_ms":null,"error_tags":{}}}"""
+        fun language(id: String, name: String, level: String, formats: String) = """{"id":"$id","name":"$name","level":"$level",
+            "formats":{$formats},"due":1,"errors_due":2,"errors_total":3,"new_left":3,
+            "items":[${item("querer", "Quiero + infinitivo", null, 2)},${item("poder", "¿Puedo…?", "querer", 0)}]}"""
+        replies["GET /v1/study/languages"] = """{"languages":[
+            ${language("es", "Español", "с нуля", "\"pattern\":\"одна конструкция\",\"micro_dialogue\":\"диалог\",\"assembly\":\"фраза из слов\"")},
+            ${language("fr", "Français", "B2", "\"upgrade\":\"живее\"")},${language("en", "English", "пассивный", "\"shadowing\":\"вслух\"")}],
+            "telemetry":{"streak_days":2,"best_streak":2,"fatigue":$fatigue,"format_weights":{"es":{"assembly":1.2}},"recent":[]},
+            "quota":{"limit":140000,"used":7000}}"""
+        replies["POST /v1/study/languages/step"] = """{"status":"step","language":"es","item":"querer","title":"Quiero + infinitivo",
+            "kind":"new","locale":"es-ES","step_id":"feedfeedfeed","hint_available":true,
+            "decision":{"format":"assembly","tier":2,"error_tag":null,"tired":false},"explanation":"**Quiero** + инфинитив: «я хочу».",
+            "question":"Собери: «Я хочу воды».","constraint":null,"speak":null,"tokens":["agua","Quiero"],
+            "answer_check":{"status":"unverified","reason":"gemini_unavailable","notes":null},"verification":"[UNVERIFIED]"}"""
+        replies["POST /v1/study/languages/hint"] = """{"hint":"Начни с глагола","verification":"[UNVERIFIED]"}"""
+        replies["POST /v1/study/languages/answer"] = """{"status":"graded","language":"es","item":"querer",
+            "scores":{"exactitude":0.9},"feedback":"Верно.","error_tag":null,"corrections":[{"wrong":"Quero","right":"Quiero"}],
+            "variants":[{"register":"вежливо","text":"Quisiera agua","nuance":"мягче, в кафе"}],
+            "answer_check":{"status":"verified","reason":null,"notes":null},"verification":"verified","mastery":0.6,"closed":false,
+            "srs":{"interval":1,"due":"2026-12-29","reps":1,"lapses":0},"engine":$engine}"""
         replies["POST /v1/chat/completions"] = """data: {"choices":[{"delta":{"content":"Поставь "}}]}
 
 data: {"choices":[{"delta":{"content":"**чайник**."}}]}

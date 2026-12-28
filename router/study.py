@@ -1,27 +1,19 @@
 """HTTP API отдела study: предметы, синхронизация, карантин, шаг обучения."""
 
-import logging
-import math
-from collections.abc import Awaitable, Callable
 from datetime import date
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
 
-from diaries import DiaryDamaged
-from dispatch import ChainFailed, Dispatcher
-from facts import MARKER
-from fastapi import APIRouter, Depends, Header, HTTPException
-from fastapi.responses import JSONResponse, PlainTextResponse
-from pydantic import Field, StringConstraints, model_validator
+from dispatch import Dispatcher
+from fastapi import APIRouter, Header
+from fastapi.responses import PlainTextResponse
+from metering import DEPENDENCIES, Hex, Id, Latency, Meter, ReservationId, Text
+from pydantic import model_validator
 from settings import Settings, StrictModel
 from state import Reservation, State
-from study_adaptive import Choice, Tutor
+from study_adaptive import Activity, Choice, Tutor
+from study_modes import Boss, skill_tree
 from study_sync import Sync
-from workspaces import InvalidPath, NotFound
-
-log = logging.getLogger("uvicorn.error")
-
-Id = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
-Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{12}$")]
+from telemetry import Log
 
 
 class SyncRequest(StrictModel):
@@ -61,36 +53,47 @@ class Decision(StrictModel):
 class StepRequest(StrictModel):
     subject: Id
     concept: Id | None = None  # без него: перепроверка, затем первый пробел
+    activity: Activity = "standard"
+    ignore_fatigue: bool = False
+
+    @model_validator(mode="after")
+    def check(self):
+        if self.activity == "raid" and self.concept:
+            raise ValueError("a raid chooses its concepts itself")
+        return self
 
 
-class AnswerRequest(StrictModel):
+class HintRequest(StrictModel):
     subject: Id
     concept: Id
     step_id: Hex
-    answer: Annotated[str, StringConstraints(strip_whitespace=True)] = Field(
-        min_length=1, max_length=8000
-    )
 
 
-def study_router(settings: Settings, dispatcher: Dispatcher, state: State, sync: Sync) -> APIRouter:
+class AnswerRequest(HintRequest):
+    answer: Text
+    latency_ms: Latency | None = None  # сколько ученик думал, если клиент это знает
+    error_tag: Id | None = None  # flaw_hunt: какую ошибку он нашёл
+
+
+class BossRequest(StrictModel):
+    subject: Id
+    ignore_fatigue: bool = False
+
+
+class BossAnswer(StrictModel):
+    subject: Id
+    boss_id: Hex
+    answer: Text
+
+
+def study_router(
+    settings: Settings, dispatcher: Dispatcher, state: State, sync: Sync, log: Log
+) -> APIRouter:
     subjects, graphs, mastery = sync.subjects, sync.graphs, sync.mastery
-    tutor = Tutor(settings, dispatcher, state, subjects, graphs, mastery)
-
-    def require_study(x_department: Annotated[str | None, Header()] = None) -> None:
-        if x_department != "study":
-            raise HTTPException(403, "wrong department")
-
-    async def translate_errors():
-        try:
-            yield
-        except InvalidPath as exc:
-            raise HTTPException(400, str(exc)) from None
-        except NotFound as exc:
-            raise HTTPException(404, str(exc)) from None
-        except DiaryDamaged as exc:
-            raise HTTPException(409, str(exc)) from None
-
-    router = APIRouter(dependencies=[Depends(require_study), Depends(translate_errors)])
+    tutor = Tutor(settings, dispatcher, state, subjects, graphs, mastery, log)
+    boss = Boss(tutor)
+    meter = Meter(settings, state)
+    router = APIRouter(dependencies=DEPENDENCIES)
 
     @router.get("/v1/study/subjects")
     async def list_subjects():
@@ -139,67 +142,68 @@ def study_router(settings: Settings, dispatcher: Dispatcher, state: State, sync:
 
     # --- обучение ---
 
+    @router.get("/v1/study/tree/{subject}")
+    async def tree(subject: str):
+        return skill_tree(tutor, subject)
+
+    @router.get("/v1/study/telemetry")
+    async def show_telemetry():
+        """Всё, по чему движок принимает решения."""
+        return log.public(graphs.formats)
+
     def choose(body: StepRequest) -> Choice:
-        return tutor.choose(body.subject, body.concept)
-
-    def ready(choice: Choice) -> bool:
-        return choice.concept is not None and not choice.bridges
-
-    def claim(reservation_id: str | None, reserve: Callable[[int], Reservation]) -> Reservation:
-        if not settings.quotas.burst.enabled:
-            return reserve(settings.share_limit)
-        reservation = state.claim(reservation_id or "")
-        if reservation is None:
-            raise HTTPException(503, "quota reservation is missing or expired, retry")
-        return reservation
-
-    async def metered(
-        reservation: Reservation, call: Callable[[], Awaitable[dict[str, Any]]]
-    ) -> JSONResponse:
-        try:
-            if not reservation.allowed:
-                raise HTTPException(429, "department token quota is exhausted for today (UTC)")
-            result = await call()
-        except ChainFailed as exc:
-            wait = exc.retry_after
-            headers = {"Retry-After": str(math.ceil(wait))} if wait else None
-            raise HTTPException(
-                503, "all providers are unavailable, retry later", headers
-            ) from None
-        finally:
-            state.release(reservation)
-        log.info("study status=%s provider=%s", result["status"], result["provider"])
-        unverified = result["verification"] == MARKER
-        header = {"X-Fact-Check": "unverified" if unverified else result["verification"]}
-        return JSONResponse(result, headers=header)
+        return tutor.choose(body.subject, body.concept, body.activity, body.ignore_fatigue)
 
     def reserve_step(body: StepRequest, choice: Choice, ceiling: int) -> Reservation:
-        if not ready(choice):
+        if not choice.ready:
             return state.reserve(0, 0, ceiling)  # моделей не понадобится
-        return tutor.reserve_step(body.subject, choice.concept, ceiling)
+        return tutor.reserve_step(body.subject, choice.concept, choice.activity, ceiling)
 
     def reserve_answer(body: AnswerRequest, ceiling: int) -> Reservation:
         tutor.check_pending(body.subject, body.concept, body.step_id)
         return tutor.reserve_answer(body.subject, body.concept, body.answer, ceiling)
 
+    def reserve_boss(body: BossRequest, ceiling: int) -> Reservation:
+        if boss.halt(body.subject, body.ignore_fatigue):
+            return state.reserve(0, 0, ceiling)
+        return boss.reserve_start(body.subject, ceiling)
+
+    def reserve_boss_answer(body: BossAnswer, ceiling: int) -> Reservation:
+        boss.check_pending(body.subject, body.boss_id)
+        return boss.reserve_answer(body.subject, body.answer, ceiling)
+
+    # Только для gateway при включённом burst.
+    Ceiling = Annotated[int, Header()]
+
     @router.post("/internal/study/step/reserve")
-    async def reserve_step_for_burst(body: StepRequest, x_quota_ceiling: Annotated[int, Header()]):
-        """Только для gateway при включённом burst."""
+    async def reserve_step_for_burst(body: StepRequest, x_quota_ceiling: Ceiling):
         return {"reservation": state.park(reserve_step(body, choose(body), x_quota_ceiling))}
 
     @router.post("/internal/study/answer/reserve")
-    async def reserve_answer_for_burst(
-        body: AnswerRequest, x_quota_ceiling: Annotated[int, Header()]
-    ):
+    async def reserve_answer_for_burst(body: AnswerRequest, x_quota_ceiling: Ceiling):
         return {"reservation": state.park(reserve_answer(body, x_quota_ceiling))}
 
+    @router.post("/internal/study/boss/reserve")
+    async def reserve_boss_for_burst(body: BossRequest, x_quota_ceiling: Ceiling):
+        return {"reservation": state.park(reserve_boss(body, x_quota_ceiling))}
+
+    @router.post("/internal/study/boss/answer/reserve")
+    async def reserve_boss_answer_for_burst(body: BossAnswer, x_quota_ceiling: Ceiling):
+        return {"reservation": state.park(reserve_boss_answer(body, x_quota_ceiling))}
+
     @router.post("/v1/study/step")
-    async def step(body: StepRequest, x_reservation: Annotated[str | None, Header()] = None):
+    async def step(body: StepRequest, x_reservation: ReservationId = None):
         choice = choose(body)
-        reservation = claim(x_reservation, lambda ceiling: reserve_step(body, choice, ceiling))
-        if ready(choice):
-            return await metered(reservation, lambda: tutor.step(choice, body.subject, reservation))
+        reservation = meter.claim(
+            x_reservation, lambda ceiling: reserve_step(body, choice, ceiling)
+        )
+        if choice.ready:
+            return await meter.run(
+                reservation, lambda: tutor.step(choice, body.subject, reservation)
+            )
         state.release(reservation)
+        if choice.halt:
+            return {"status": choice.halt, "subject": body.subject}
         if choice.concept is None:
             return {"status": "completed", "subject": body.subject}
         return {
@@ -209,13 +213,42 @@ def study_router(settings: Settings, dispatcher: Dispatcher, state: State, sync:
             "requires": [str(bridge) for bridge in choice.bridges],
         }
 
+    @router.post("/v1/study/hint")
+    async def hint(body: HintRequest):
+        return tutor.hint(body.subject, body.concept, body.step_id)
+
     @router.post("/v1/study/answer")
-    async def answer(body: AnswerRequest, x_reservation: Annotated[str | None, Header()] = None):
+    async def answer(body: AnswerRequest, x_reservation: ReservationId = None):
         tutor.check_pending(body.subject, body.concept, body.step_id)
-        reservation = claim(x_reservation, lambda ceiling: reserve_answer(body, ceiling))
-        return await metered(
+        reservation = meter.claim(x_reservation, lambda ceiling: reserve_answer(body, ceiling))
+        return await meter.run(
             reservation,
-            lambda: tutor.answer(body.subject, body.concept, body.answer, reservation),
+            lambda: tutor.answer(
+                body.subject,
+                body.concept,
+                body.answer,
+                reservation,
+                body.latency_ms,
+                body.error_tag,
+            ),
+        )
+
+    @router.post("/v1/study/boss")
+    async def start_boss(body: BossRequest, x_reservation: ReservationId = None):
+        """Повторный запрос до конца срока вернёт ту же контрольную с оставшимся временем."""
+        ready = boss.halt(body.subject, body.ignore_fatigue)
+        reservation = meter.claim(x_reservation, lambda ceiling: reserve_boss(body, ceiling))
+        if ready:
+            state.release(reservation)
+            return ready
+        return await meter.run(reservation, lambda: boss.start(body.subject, reservation))
+
+    @router.post("/v1/study/boss/answer")
+    async def answer_boss(body: BossAnswer, x_reservation: ReservationId = None):
+        boss.check_pending(body.subject, body.boss_id)
+        reservation = meter.claim(x_reservation, lambda ceiling: reserve_boss_answer(body, ceiling))
+        return await meter.run(
+            reservation, lambda: boss.answer(body.subject, body.answer, reservation)
         )
 
     return router

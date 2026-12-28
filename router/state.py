@@ -23,6 +23,8 @@ class Reservation:
     amount: int
     allowed: bool  # хватает ли квоты на основной запрос
     fact_check_allowed: bool  # и ещё на проверку ответа
+    track: str | None = None  # под-лимит внутри доли отдела, например "languages"
+    track_exhausted: bool = False  # не хватило именно под-лимита
 
 
 class State:
@@ -41,6 +43,10 @@ class State:
             "CREATE TABLE IF NOT EXISTS checks (account TEXT PRIMARY KEY, status TEXT NOT NULL,"
             " detail TEXT, checked_at REAL NOT NULL)"
         )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS track_usage (day TEXT, track TEXT, tokens INTEGER NOT NULL,"
+            " PRIMARY KEY (day, track))"
+        )
         self._active: dict[int, Reservation] = {}
         self._unclaimed: dict[str, tuple[float, Reservation]] = {}
 
@@ -57,17 +63,36 @@ class State:
         query = "SELECT provider, tokens FROM usage WHERE day = ? ORDER BY provider"
         return dict(self.db.execute(query, (today(),)).fetchall())
 
-    def reserved(self) -> int:
-        self._drop_stale()
-        return sum(r.amount for r in self._active.values())
+    def track_used(self, track: str) -> int:
+        query = "SELECT COALESCE(SUM(tokens), 0) FROM track_usage WHERE day = ? AND track = ?"
+        return self.db.execute(query, (today(), track)).fetchone()[0]
 
-    def reserve(self, cost: int, fact_check_cost: int, ceiling: int) -> Reservation:
-        """Резервирует основной запрос вместе с проверкой, а если не хватает - без неё."""
+    def reserved(self, track: str | None = None) -> int:
+        self._drop_stale()
+        return sum(r.amount for r in self._active.values() if track in (None, r.track))
+
+    def reserve(
+        self,
+        cost: int,
+        fact_check_cost: int,
+        ceiling: int,
+        track: str | None = None,
+        track_ceiling: int = 0,
+    ) -> Reservation:
+        """Резервирует основной запрос вместе с проверкой, а если не хватает - без неё.
+
+        С track запрос должен уложиться и в долю отдела, и в свой под-лимит.
+        """
         free = ceiling - self.used() - self.reserved()
+        track_exhausted = False
+        if track:
+            track_free = track_ceiling - self.track_used(track) - self.reserved(track)
+            track_exhausted = track_free < cost <= free
+            free = min(free, track_free)
         fact_check_allowed = cost + fact_check_cost <= free
         allowed = cost <= free
         amount = cost + fact_check_cost if fact_check_allowed else cost if allowed else 0
-        reservation = Reservation(amount, allowed, fact_check_allowed)
+        reservation = Reservation(amount, allowed, fact_check_allowed, track, track_exhausted)
         self._active[id(reservation)] = reservation
         return reservation
 
@@ -77,6 +102,12 @@ class State:
             " DO UPDATE SET tokens = tokens + excluded.tokens, calls = calls + 1",
             (today(), provider, tokens),
         )
+        if reservation.track:
+            self.db.execute(
+                "INSERT INTO track_usage VALUES (?, ?, ?) ON CONFLICT (day, track)"
+                " DO UPDATE SET tokens = tokens + excluded.tokens",
+                (today(), reservation.track, tokens),
+            )
         reservation.amount = max(0, reservation.amount - tokens)
 
     def release(self, reservation: Reservation) -> None:

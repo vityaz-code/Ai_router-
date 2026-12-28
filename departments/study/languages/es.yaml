@@ -1,0 +1,32 @@
+# Испанский с нуля. Порядок items - порядок введения; requires держит i+1: в новом шаге одна
+# незнакомая конструкция. Список составлен вручную, с частотным словарём не сверен.
+version: 1
+name: Испанский
+level: "0"
+locale: es-ES
+explain_in: русский
+queue: [due, error, new]     # что предлагать первым
+new_per_day: 3
+srs: {first: 1, second: 2, ease: 2.0}   # с нуля забывается быстрее, поэтому интервалы короче
+approach: |
+  Ученик начинает с нуля. Давай одну частую конструкцию целиком, без грамматических терминов, и сразу
+  вставляй её в речь. Только настоящее время, слова - самые бытовые, каждое новое с переводом.
+  Кроме новой конструкции используй лишь то, что перечислено в «Уже знает».
+formats:
+  pattern: одна конструкция, три примера с переводом, затем ученик подставляет в неё два-три слова
+  micro_dialogue: диалог из 3-4 коротких реплик, где новое ровно одно (i+1), и одну реплику пишет ученик
+  assembly: ученик собирает фразу из перемешанных слов; слова дай в блоке <tokens> через « / »
+items:
+  ser_presentarse: {title: "Soy… / Me llamo…", about: "назвать себя"}
+  querer: {title: "Quiero + существительное или глагол", about: "сказать, чего хочешь", requires: [ser_presentarse]}
+  hay: {title: "Hay… / ¿Hay…?", about: "спросить, есть ли что-то", requires: [ser_presentarse]}
+  donde_esta: {title: "¿Dónde está…?", about: "спросить, где находится", requires: [hay]}
+  tener: {title: "Tengo… / No tengo…", about: "сказать, что у тебя есть", requires: [querer]}
+  gustar: {title: "Me gusta… / No me gusta…", about: "сказать, что нравится", requires: [querer]}
+  tener_que: {title: "Tengo que + глагол", about: "сказать, что надо сделать", requires: [tener]}
+  ir_a: {title: "Voy a + глагол", about: "сказать о планах", requires: [querer]}
+  poder: {title: "¿Puedo…? / ¿Puedes…?", about: "попросить или спросить разрешения", requires: [querer]}
+  cuanto: {title: "¿Cuánto cuesta…?", about: "спросить цену", requires: [hay]}
+  me_pone: {title: "¿Me pone…, por favor?", about: "сделать заказ в баре или магазине", requires: [poder]}
+  estar_estado: {title: "Estoy + состояние или место", about: "сказать, как ты и где ты", requires: [donde_esta]}
+  porque: {title: "…porque…", about: "объяснить причину", requires: [gustar, tener_que]}

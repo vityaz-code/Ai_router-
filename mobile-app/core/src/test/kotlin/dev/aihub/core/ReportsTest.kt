@@ -2,6 +2,7 @@ package dev.aihub.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -39,6 +40,51 @@ class ReportsTest {
         val cut = Step("step", "maths", question = "Q", programCheck = Facts("unverified", "incomplete"), verification = "[UNVERIFIED]")
         assertTrue("программа не сверена: incomplete" in cut.toMarkdown())
         assertFalse(NOT_IN_PROGRAM in cut.toMarkdown())
+    }
+
+    @Test
+    fun `active time skips pauses and is never invented`() {
+        var now = 0L
+        val timer = ActiveTimer { now }
+        timer.resume()
+        assertNull(timer.elapsed) // шаг открыт до запуска, начало неизвестно
+        timer.start()
+        now = 1000
+        timer.pause()
+        timer.pause()
+        now = 9000
+        assertEquals(1000L, timer.elapsed)
+        timer.resume()
+        timer.resume()
+        now = 9500
+        assertEquals(1500L, timer.elapsed)
+        timer.stop()
+        timer.resume()
+        assertNull(timer.elapsed)
+    }
+
+    @Test
+    fun `language grade keeps the marker, corrections and registers`() {
+        val graded = ApiJson.decodeFromString<LanguageGraded>(
+            """{"status":"graded","language":"fr","item":"x","scores":{"usage":0.5},"feedback":"Ок","corrections":[{"wrong":"a","right":"b"}],
+            "variants":[{"register":"familier","text":"T","nuance":"N"}],"answer_check":{"status":"unverified","notes":"норма не найдена"},
+            "verification":"[UNVERIFIED]","mastery":0.5,"closed":false,"srs":null,
+            "engine":{"tier":2,"attempts":1,"hints":0,"latency_ms":null,"error_tags":{}}}""",
+        )
+        val text = graded.toMarkdown()
+        for (part in listOf("[UNVERIFIED] не проверено", "естественность: 50%", "a → **b**", "familier: **T**. N", "норма не найдена")) {
+            assertTrue(part, part in text)
+        }
+    }
+
+    @Test
+    fun `boss result speaks of lateness and points`() {
+        val late = BossResult("graded", "maths", mapOf("x" to 0.7), 14.5, null, onTime = false, defeated = false,
+            answerCheck = FactCheck("verified"), verification = "verified")
+        for (part in listOf("14,5 / 20", "x: 70%", "после срока")) assertTrue(part, part in late.toMarkdown())
+        assertEquals("1:05", countdown(65))
+        assertEquals("0:00", countdown(-3))
+        assertEquals("unknown_tag", label("unknown_tag"))
     }
 
     @Test

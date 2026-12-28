@@ -27,6 +27,7 @@ class Token private constructor(val value: String) {
  *     <root>/<отдел>/secrets/token    токен отдела
  *     <root>/admin/secrets/token      ADMIN_TOKEN
  *     <root>/<отдел>/data/            история (coding, study) или записи с TTL (daily)
+ *     <root>/study/languages/         история языков
  *
  * keys отдаёт отдельный ключ шифрования на каждый отдел и на Admin.
  */
@@ -35,6 +36,8 @@ class Storage(private val root: File, keys: (Owner) -> SecretKey, clock: () -> L
 
     val coding = WorkStore(Department.CODING, vault(Department.CODING, "data", keys), clock)
     val study = WorkStore(Department.STUDY, vault(Department.STUDY, "data", keys), clock)
+    /** Языки: свой раздел, поэтому в историю и экспорт школы не попадают, и наоборот. */
+    val languages = WorkStore(Department.STUDY, vault(Department.STUDY, "languages", keys), clock)
     val daily = DailyStore(vault(Department.DAILY, "data", keys), clock)
 
     var endpoint: Endpoint?
@@ -68,6 +71,7 @@ class Storage(private val root: File, keys: (Owner) -> SecretKey, clock: () -> L
         secrets.values.forEach(Vault::clear)
         coding.clear()
         study.clear()
+        languages.clear()
         daily.clear()
     }
 

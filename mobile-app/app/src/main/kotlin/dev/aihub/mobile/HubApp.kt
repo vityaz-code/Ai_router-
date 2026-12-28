@@ -2,6 +2,7 @@ package dev.aihub.mobile
 
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -32,6 +33,7 @@ open class HubApp : Application() {
     val accounts by lazy { AccountsModel(this) }
     val coding by lazy { CodingModel(this) }
     val study by lazy { StudyModel(this) }
+    val languages by lazy { LanguageModel(this) }
     val daily by lazy { DailyModel(this) }
 
     /** Идёт стирание: новые запросы не начинаются. Меняется только в главном потоке. */
@@ -41,6 +43,8 @@ open class HubApp : Application() {
     protected open fun vaultKey(owner: Owner): SecretKey = KeystoreKeys.get(owner)
     open fun forgetKeys() = KeystoreKeys.clear()
     open fun now(): Long = System.currentTimeMillis()
+    /** Для отсчётов: перевод часов на него не действует. */
+    open fun elapsed(): Long = SystemClock.elapsedRealtime()
 
     override fun onCreate() {
         super.onCreate()

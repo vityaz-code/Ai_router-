@@ -276,7 +276,9 @@ class Dispatcher:
         check: bool,
         reservation: Reservation,
         restartable: bool,
+        check_note: str = "",
     ) -> AsyncGenerator[Started | Text | Reset | Answer]:
+        """check_note дополняет инструкцию проверяющему: что в этом ответе считать ошибкой."""
         parts: list[str] = []
         finished = None
         chain = self.run_chain(role, prompt, max_tokens, reservation, restartable)
@@ -299,7 +301,7 @@ class Dispatcher:
             result = FactCheck("skipped", "no_answer")
         else:
             question = prompt.messages[-1]["content"]
-            result, usage = await self._check_answer(question, text, reservation)
+            result, usage = await self._check_answer(question, text, reservation, check_note)
             if usage:
                 prompt_tokens += usage.prompt_tokens
                 completion_tokens += usage.completion_tokens
@@ -308,13 +310,13 @@ class Dispatcher:
         yield Answer(finished.reason, prompt_tokens, completion_tokens, result)
 
     async def _check_answer(
-        self, question: str, answer: str, reservation: Reservation
+        self, question: str, answer: str, reservation: Reservation, note: str = ""
     ) -> tuple[FactCheck, Finished | None]:
         if not reservation.fact_check_allowed:
             log.warning("fact check unavailable: quota exhausted")
             return FactCheck("unverified", "quota_exhausted"), None
         content = f"<question>\n{question}\n</question>\n<answer>\n{answer}\n</answer>"
-        prompt = Prompt(ANSWER_CHECK_PROMPT, [{"role": "user", "content": content}])
+        prompt = Prompt(ANSWER_CHECK_PROMPT + note, [{"role": "user", "content": content}])
         text, finished = await self.ask_fact_checker(prompt, reservation)
         if text is None:
             return FactCheck("unverified", "gemini_unavailable"), None

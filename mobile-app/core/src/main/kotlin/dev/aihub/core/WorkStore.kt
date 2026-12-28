@@ -41,9 +41,9 @@ class WorkStore(val department: Department, private val vault: Vault, private va
         vault.get(name)?.let { ApiJson.decodeFromString<HistoryEntry>(it.decodeToString()) }
     }
 
-    fun export(zone: ZoneId = ZoneId.systemDefault()): String {
+    fun export(title: String = department.title, zone: ZoneId = ZoneId.systemDefault()): String {
         val format = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(zone)
-        return history().joinToString("\n\n---\n\n", prefix = "# ai-hub: ${department.title}\n\n") {
+        return history().joinToString("\n\n---\n\n", prefix = "# ai-hub: $title\n\n") {
             "## ${it.title}\n\n${format.format(Instant.ofEpochMilli(it.at))}\n\n${it.text.trim()}"
         }
     }

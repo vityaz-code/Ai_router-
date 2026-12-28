@@ -5,13 +5,15 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 DEPARTMENTS = {"coding", "study", "daily"}
 FACT_CHECK = "fact_check"
+LANGUAGES = "languages"
+TRACKS = {"study": {LANGUAGES}}  # у кого внутри доли есть под-лимиты
 API_KEY_VARS = {
     "anthropic": "ANTHROPIC_ACCOUNTS",
     "openai": "OPENAI_ACCOUNTS",
@@ -58,6 +60,8 @@ class Burst(StrictModel):
 
 class DepartmentQuota(StrictModel):
     share_percent: int = Field(ge=0, le=100)
+    # Дорожка -> процент доли отдела, который ей можно занять. Саму долю это не меняет.
+    sublimits: dict[str, Annotated[int, Field(ge=1, le=100)]] = {}
 
 
 class Quotas(StrictModel):
@@ -97,6 +101,11 @@ class Settings:
     def share_limit(self) -> int:
         share = self.quotas.departments[self.department].share_percent
         return self.quotas.daily_token_budget * share // 100
+
+    def sublimit(self, track: str) -> int:
+        """Считается от собственной доли отдела, даже когда включён burst."""
+        percent = self.quotas.departments[self.department].sublimits[track]
+        return self.share_limit * percent // 100
 
 
 def _check_names(var: str, names: list[str]) -> None:
@@ -194,6 +203,10 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         raise RuntimeError("quotas.yaml must list exactly: coding, study, daily")
     if sum(q.share_percent for q in quotas.departments.values()) != 100:
         raise RuntimeError("quotas.yaml: share_percent must add up to 100")
+    for name, quota in quotas.departments.items():
+        if set(quota.sublimits) != TRACKS.get(name, set()):
+            expected = sorted(TRACKS.get(name, set())) or "nothing"
+            raise RuntimeError(f"quotas.yaml: {name}: sublimits must list {expected}")
 
     department_dir = Path(env.get("DEPARTMENT_DIR", "/department"))
     prompt = department_dir / "dispatcher_prompt.md"

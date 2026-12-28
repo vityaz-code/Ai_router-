@@ -15,6 +15,7 @@ class IsolationTest {
     private fun fill() {
         phone.storage.coding.remember("Задача", "CODING-SECRET")
         phone.storage.study.remember("Занятие", "STUDY-SECRET")
+        phone.storage.languages.remember("Урок", "LANGUAGES-SECRET")
         phone.storage.daily.add(DailyMessage(Author.USER, "DAILY-SECRET", "note.txt"), "DAILY-FILE")
         Department.entries.forEach { phone.storage.setToken(it, token(it)) }
     }
@@ -22,11 +23,13 @@ class IsolationTest {
     @Test
     fun `daily never reaches history or export of other departments`() {
         fill()
-        for ((store, own) in listOf(phone.storage.coding to "CODING-SECRET", phone.storage.study to "STUDY-SECRET")) {
+        for ((store, own) in listOf(
+            phone.storage.coding to "CODING-SECRET", phone.storage.study to "STUDY-SECRET", phone.storage.languages to "LANGUAGES-SECRET",
+        )) {
             assertEquals(listOf(own), store.history().map { it.text })
             val export = store.export()
             assertTrue(own in export)
-            for (foreign in listOf("DAILY", "CODING-SECRET", "STUDY-SECRET") - own) assertFalse(foreign in export)
+            for (foreign in listOf("DAILY", "CODING-SECRET", "STUDY-SECRET", "LANGUAGES-SECRET") - own) assertFalse(foreign in export)
         }
         val vault = Vault(File(phone.root, "daily/data"), Department.DAILY) { phone.keys.getValue(Department.DAILY) }
         assertThrows(IllegalArgumentException::class.java) { WorkStore(Department.DAILY, vault) { phone.now } }
@@ -94,10 +97,12 @@ class IsolationTest {
     fun `work started before a wipe saves nothing after it`() {
         val storage = phone.storage
         val (coding, study, daily) = listOf(storage.coding.generation, storage.study.generation, storage.daily.generation)
+        val languages = storage.languages.generation
         fill()
         storage.wipe()
         storage.coding.remember("t", "late", coding)
         storage.study.put("step", "late", study)
+        storage.languages.put("step", "late", languages)
         assertNull(storage.daily.add(DailyMessage(Author.USER, "late"), "file", daily))
         assertEquals(emptyList<File>(), phone.files(""))
         storage.coding.remember("t", "new") // новая работа сохраняется
@@ -115,6 +120,7 @@ class IsolationTest {
         phone.storage.study.put("step", "value")
         assertEquals("value", phone.open().study.get("step"))
         assertNull(phone.storage.coding.get("step"))
+        assertNull(phone.storage.languages.get("step"))
         assertThrows(IllegalArgumentException::class.java) { phone.storage.study.put("/../../x", "value") }
     }
 }

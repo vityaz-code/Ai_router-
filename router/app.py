@@ -18,6 +18,7 @@ from coding import coding_router
 from dispatch import Answer, ChainFailed, Dispatcher, FactCheck, StreamBroken, collect
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from languages import language_router
 from providers import Prompt, Started, Text
 from pydantic import BaseModel, ConfigDict, Field
 from secret_store import SecretStore
@@ -28,6 +29,7 @@ from study_adaptive import Graphs, Mastery
 from study_connectors import load_connectors
 from study_subjects import Subjects
 from study_sync import Sync
+from telemetry import Log
 
 KEEPALIVE_SECONDS = 15
 UNSUPPORTED = ("tools", "tool_choice", "functions", "function_call", "response_format", "audio")
@@ -226,7 +228,17 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
         subjects = Subjects(settings.config_dir / "study_subjects.yaml", settings.data_dir)
         graphs = Graphs(settings.department_dir / "skills", subjects)
         school.sync = Sync(subjects, graphs, Mastery(subjects), connectors)
-        app.include_router(study_router(settings, dispatcher, state, school.sync))
+        timezone = subjects.catalog.student.timezone
+        journal = settings.data_dir / "telemetry"
+        app.include_router(
+            study_router(
+                settings, dispatcher, state, school.sync, Log(journal / "school.json", timezone)
+            )
+        )
+        # Языкам не передаётся ничего школьного: ни предметы, ни граф, ни источники.
+        app.include_router(
+            language_router(settings, dispatcher, state, Log(journal / "languages.json", timezone))
+        )
     app.include_router(admin_router(providers, school))
 
     def parse_call(

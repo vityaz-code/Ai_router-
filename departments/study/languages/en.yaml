@@ -1,0 +1,29 @@
+# Английский: понимает сериалы, но сам говорит мало. Цель - вывод: сказать, получить правку, повторить.
+version: 1
+name: Английский
+level: пассивный, на слух по сериалам
+locale: en-US
+explain_in: English
+queue: [error, due, new]     # свои ошибки - главный материал
+new_per_day: 2
+srs: {first: 1, second: 4, ease: 2.5}
+approach: |
+  The learner understands series but rarely produces English. Every step must make them write
+  full sentences of their own; never ask for multiple choice or translation of single words.
+  Keep explanations to two or three lines of plain English. Do not quote real scripts: invent the scene.
+formats:
+  output_loop: a short scene; the learner says what they would answer in two or three sentences
+  constraint: free output under one strict rule, given in the <constraint> block, for example a banned word or a required pattern
+  shadowing: one or two natural lines in the <speak> block to repeat aloud, then the learner writes a new line with the same rhythm and pattern
+items:
+  past_story: {title: "Telling what happened", about: "past simple against present perfect"}
+  articles: {title: "a / the / nothing", about: "articles in your own sentences"}
+  reacting: {title: "Reacting: no way, fair enough, that makes sense", about: "keeping a conversation going"}
+  phrasal_everyday: {title: "Figure out, end up, turn out", about: "everyday phrasal verbs"}
+  hedging: {title: "Hedging: kind of, I guess, pretty much", about: "sounding less blunt", requires: [reacting]}
+  used_to: {title: "Used to / get used to", about: "habits and adaptation", requires: [past_story]}
+  indirect_questions: {title: "Do you know what…?", about: "word order in indirect questions"}
+  polite_requests: {title: "Would you mind…? / Could you…?", about: "asking politely", requires: [indirect_questions]}
+  would_have: {title: "I would've… / should've…", about: "regrets and unreal past", requires: [past_story]}
+  soft_disagreement: {title: "Disagreeing without a fight", about: "I see your point, but…", requires: [hedging]}
+  retelling: {title: "Retelling an episode", about: "linking events in a story", requires: [past_story, phrasal_everyday]}

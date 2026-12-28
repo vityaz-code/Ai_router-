@@ -1,8 +1,6 @@
 """Предметы отдела study: канонические ID, алиасы и отдельные папки каждого предмета."""
 
-import os
 import re
-import stat
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,16 +9,18 @@ from typing import Literal
 import yaml
 from pydantic import Field
 from settings import StrictModel
-from workspaces import InvalidPath, NotFound
+from workspaces import InvalidPath, NotFound, plain_folder
 
 ID = re.compile(r"[a-z][a-z0-9_]{0,39}")
 FOLDERS = ("diaries", "materials", "skills")
+LANGUAGE_PREFIX = "lang_"  # diaries/lang_es и другие принадлежат languages.py
 SHORT_ALIAS = 4  # короче - легко спутать с обычным словом: "ses", "si"
 
 
 class Student(StrictModel):
     level: str
     subjects: list[str] = []
+    timezone: str = "Europe/Paris"  # когда у ученика начинается новый день
 
 
 class Subject(StrictModel):
@@ -104,6 +104,8 @@ class Subjects:
         for subject_id, subject in catalog.subjects.items():
             if not ID.fullmatch(subject_id):
                 fail(f"bad subject id {subject_id!r}")
+            if subject_id.startswith(LANGUAGE_PREFIX):
+                fail(f"{subject_id}: {LANGUAGE_PREFIX}* is reserved for the languages track")
             if unknown := set(subject.tracks) - set(catalog.tracks):
                 fail(f"{subject_id}: unknown tracks {sorted(unknown)}")
             if any(not normalize(alias) for alias in subject.aliases):
@@ -128,12 +130,7 @@ class Subjects:
         self.require(subject)
         if kind not in FOLDERS:
             raise InvalidPath(f"unknown folder: {kind}")
-        path = self.data / kind / subject
-        path.mkdir(parents=True, exist_ok=True)
-        for part in (path.parent, path):
-            if not stat.S_ISDIR(os.lstat(part).st_mode):
-                raise InvalidPath(f"not a plain directory: {kind}/{subject}")
-        return path
+        return plain_folder(self.data / kind / subject)
 
     def resolve(self, label: str) -> Resolution:
         """Название из внешнего источника -> канонический ID или причина карантина."""

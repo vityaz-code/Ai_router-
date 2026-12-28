@@ -286,6 +286,21 @@ def test_study_api_is_closed_to_other_departments(make_stack):
             "answer",
             {"subject": "maths", "concept": "x", "step_id": "0" * 12, "answer": "x"},
         ),
+        ("POST", "step", {"subject": "maths", "activity": "raid"}),
+        ("POST", "hint", {"subject": "maths", "concept": "x", "step_id": "0" * 12}),
+        ("POST", "boss", {"subject": "maths"}),
+        ("POST", "boss/answer", {"subject": "maths", "boss_id": "0" * 12, "answer": "x"}),
+        ("GET", "telemetry", None),
+        ("GET", "tree/maths", None),
+        ("GET", "languages", None),
+        ("GET", "languages/diaries/es/hay", None),
+        ("POST", "languages/step", {"language": "es"}),
+        ("POST", "languages/hint", {"language": "es", "item": "hay", "step_id": "0" * 12}),
+        (
+            "POST",
+            "languages/answer",
+            {"language": "es", "item": "hay", "step_id": "0" * 12, "answer": "x"},
+        ),
         ("GET", "diaries/maths/derivation", None),
         ("GET", "unknown", None),
     ]
@@ -301,7 +316,9 @@ def test_study_api_is_closed_to_other_departments(make_stack):
 
     headers = stack.headers("study")
     assert stack.client.get("/v1/study/subjects", headers=headers).status_code == 200
-    for path in ("..%2f..%2finternal%2fquota", "%2e%2e/%2e%2e/internal/quota", "diaries/..%2fx/y"):
+    for path in ("..%2f..%2finternal%2fquota", "%2e%2e/%2e%2e/internal/quota", "diaries/..%2fx/y",
+        "tree/..%2fx", "languages/diaries/de/x", "languages/diaries/es/..%2f..%2fmaths",
+        "languages/step/reserve"):  # fmt: skip
         assert stack.client.get(f"/v1/study/{path}", headers=headers).status_code == 404, path
 
 
@@ -325,3 +342,45 @@ def test_study_step_through_gateway(make_stack, mock, burst):
     assert (quota["used_tokens"], quota["reserved_tokens"]) == (500, 0)
     diary = stack.client.get(f"/v1/study/diaries/maths/{result['concept']}", headers=headers)
     assert "mock-lib 1.2" in diary.text
+
+
+@pytest.mark.parametrize("burst", [False, True])
+def test_languages_and_boss_through_gateway(make_stack, mock, burst):
+    """При burst квоту для каждого нового пути заранее резервирует gateway."""
+    stack = make_stack(budget=1_000_000, burst=burst)
+    headers = stack.headers("study")
+
+    def post(path, **body):
+        response = stack.client.post(f"/v1/study/{path}", json=body, headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    step = "<explanation>\nCours\n</explanation>\n<question>\nQ\n</question>\n<expected>\nE\n</expected>"
+    hint = "\n<hint>\nH\n</hint>"
+    mock.set(answer=step + hint)
+    turn = post("languages/step", language="es")
+    fields = {name: turn[name] for name in ("language", "item", "step_id")}
+    assert post("languages/hint", **fields)["hint"] == "H"
+    mock.set(answer="<scores>\nusage: 0.5\n</scores>\n<feedback>\nBien\n</feedback>")
+    assert post("languages/answer", **fields, answer="x", latency_ms=5)["status"] == "graded"
+    shown = stack.client.get("/v1/study/languages", headers=headers).json()
+    assert shown["quota"] == {"limit": 140_000, "used": 400}
+    diary = f"/v1/study/languages/diaries/es/{turn['item']}"
+    assert "lang_es" in stack.client.get(diary, headers=headers).text
+
+    for concept in ("calcul_litteral", "probabilites"):
+        mock.set(answer=step)
+        turn = post("step", subject="maths", concept=concept)
+        mock.set(answer="<scores>\nmethode: 0.5\n</scores>\n<feedback>\nBien\n</feedback>")
+        fields = {name: turn[name] for name in ("subject", "concept", "step_id")}
+        post("answer", **fields, answer="x")
+    mock.set(answer=step)
+    boss = post("boss", subject="maths")
+    assert boss["status"] == "boss"
+    scores = "calcul_litteral: 0.7\nprobabilites: 0.7"
+    mock.set(answer=f"<scores>\n{scores}\n</scores>\n<feedback>\nBien\n</feedback>")
+    result = post("boss/answer", subject="maths", boss_id=boss["boss_id"], answer="x")
+    assert result["defeated"] is True
+    assert stack.client.get("/v1/study/tree/maths", headers=headers).json()["fog"] > 0
+    assert stack.client.get("/v1/study/telemetry", headers=headers).json()["streak_days"] == 1
+    assert stack.quota("study")["reserved_tokens"] == 0

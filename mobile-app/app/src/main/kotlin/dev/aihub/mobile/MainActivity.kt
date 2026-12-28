@@ -115,7 +115,7 @@ fun Hub(app: HubApp) {
                         accounts -> AccountsScreen(app.accounts) { accounts = false }
                         linked -> ConnectionScreen(app.connection, onAccounts = { settings = true; accounts = true }) { settings = false }
                         tab == Department.CODING -> CodingTab(app.coding)
-                        tab == Department.STUDY -> StudyTab(app.study)
+                        tab == Department.STUDY -> StudyTab(app.study, app.languages)
                         else -> DailyTab(app.daily)
                     }
                 }

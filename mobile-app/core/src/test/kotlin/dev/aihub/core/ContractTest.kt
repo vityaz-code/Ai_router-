@@ -146,6 +146,68 @@ class ContractTest {
     }
 
     @Test
+    fun modes() = runBlocking {
+        assumeTrue(scenario == "modes")
+        val api = StudyApi(endpoint, tokens.getValue(Department.STUDY))
+        val locked = api.boss("maths")
+        assertEquals(Triple("locked", 2, 0), Triple(locked.status, locked.needed, locked.ready))
+        assertEquals("no_gaps", api.step("maths", activity = RAID).status)
+
+        // В незнакомой теме чужие ошибки искать рано: сервер сначала даёт обычный шаг
+        val first = api.step("maths", "calcul_litteral", FLAW_HUNT)
+        assertEquals(STANDARD to null, first.activity to first.errorTags)
+        api.answer(first, "Réponse", 1L)
+        val hunt = api.step("maths", "calcul_litteral", FLAW_HUNT)
+        assertEquals("step" to FLAW_HUNT, hunt.status to hunt.activity)
+        assertNull(hunt.decision!!.errorTag) // спрятанную ошибку сервер не называет
+        assertEquals("H", api.hint(hunt).hint)
+        val found = api.answer(hunt, "Réponse", 1L, hunt.errorTags!!.keys.first())
+        assertEquals("graded" to "verified", found.status to found.verification)
+        assertNotNull(found.flaw)
+        assertEquals(1, found.engine!!.hints)
+        api.answer(api.step("maths", "probabilites"), "Réponse", 1L)
+
+        val telemetry = api.telemetry()
+        assertEquals(listOf(true, true, true), telemetry.recent.map { it.verified })
+        assertEquals(1, telemetry.streakDays)
+        assertTrue("proof_first" in telemetry.formatWeights.getValue("maths"))
+        val tree = api.tree("maths")
+        assertTrue(tree.fog > 0 && tree.nodes.any { it.state == "locked" && it.missing.isNotEmpty() })
+        assertTrue(tree.nodes.all { label(it.id) == it.id }) // названия тем приходят с сервера
+
+        val boss = api.boss("maths")
+        assertEquals(setOf("calcul_litteral", "probabilites"), boss.concepts.map { it.id }.toSet())
+        assertEquals(boss.bossId, api.boss("maths").bossId)
+        assertTrue(boss.secondsLeft in 1300..1440)
+        val result = api.answerBoss(boss, "Réponse")
+        assertEquals(13.0, result.points!!, 0.01)
+        assertEquals(Triple(true, false, listOf("probabilites")), Triple(result.onTime, result.defeated, result.recheck))
+        val raid = api.step("maths", activity = RAID).raid!!
+        assertEquals("probabilites" to "recheck", raid.targets.first().let { it.concept to it.reason })
+
+        val languages = LanguageApi(endpoint, tokens.getValue(Department.STUDY))
+        val overview = languages.overview()
+        assertEquals(listOf("es", "fr", "en"), overview.languages.map { it.id })
+        assertEquals(0L, overview.quota.used)
+        // Все форматы сервера приложение умеет назвать по-русски
+        val formats = overview.languages.flatMap { it.formats.keys } + telemetry.formatWeights.getValue("maths").keys
+        for (id in formats + hunt.errorTags.keys) assertTrue(id, label(id) != id)
+        for (language in overview.languages) {
+            val item = language.items.first { it.missing == null }.id
+            assertNull(languages.diary(language.id, item))
+            val step = languages.step(language.id, item, language.formats.keys.first())
+            assertEquals("step" to "verified", step.status to step.verification)
+            assertEquals("H", languages.hint(step).hint)
+            val graded = languages.answer(step, "Texto", 1L)
+            assertEquals("graded", graded.status)
+            assertNotNull(graded.srs)
+            assertTrue("Texto" in languages.diary(language.id, item)!!)
+        }
+        assertTrue(languages.overview().quota.used > 0)
+        assertEquals(403, status { LanguageApi(endpoint, tokens.getValue(Department.CODING)).overview() })
+    }
+
+    @Test
     fun daily() = runBlocking {
         assumeTrue(scenario == "daily")
         val phone = Phone()

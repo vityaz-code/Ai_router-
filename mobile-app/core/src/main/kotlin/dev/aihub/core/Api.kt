@@ -11,10 +11,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-// Типы и пути ниже повторяют router/app.py, router/coding.py и router/study.py.
+// Типы и пути ниже повторяют router/app.py, router/coding.py и router/study.py. Движок занятий и
+// языки - в Adaptive.kt и Languages.kt.
 // Их сверяет tests/test_mobile_contract.py на настоящих gateway и router.
 
-private const val MODEL_TIMEOUT = 1830L // gateway ждёт задачу и шаг до 1800 с
+internal const val MODEL_TIMEOUT = 1830L // gateway ждёт задачу и шаг до 1800 с
 private const val SYNC_TIMEOUT = 330L
 
 @Serializable
@@ -152,6 +153,7 @@ data class Concept(
     val closed: Boolean,
     val recheck: Recheck? = null,
     @SerialName("outside_program") val outsideProgram: Boolean = false,
+    val engine: Engine? = null,
 )
 
 @Serializable
@@ -253,7 +255,7 @@ data class Decision(
 
 @Serializable
 data class Step(
-    val status: String, // step | disputed | not_in_program | blocked | completed
+    val status: String, // step | disputed | not_in_program | blocked | completed | rest | no_gaps
     val subject: String,
     val concept: String? = null,
     val name: String? = null,
@@ -267,6 +269,11 @@ data class Step(
     @SerialName("answer_check") val answerCheck: FactCheck? = null,
     val verification: String? = null,
     val requires: List<String> = emptyList(), // только у blocked
+    val activity: String = STANDARD,
+    val decision: StepPlan? = null,
+    @SerialName("error_tags") val errorTags: Map<String, String>? = null, // flaw_hunt: из чего выбирать
+    @SerialName("hint_available") val hintAvailable: Boolean = false,
+    val raid: Raid? = null,
 )
 
 @Serializable
@@ -281,7 +288,15 @@ data class Graded(
     val verification: String,
     val mastery: Double,
     val closed: Boolean,
+    @SerialName("error_tag") val errorTag: String? = null,
+    val flaw: Flaw? = null,
+    val raid: Raid? = null,
+    val engine: Engine? = null,
 )
+
+const val STANDARD = "standard"
+const val FLAW_HUNT = "flaw_hunt"
+const val RAID = "raid"
 
 class StudyApi(endpoint: Endpoint, token: Token) {
     private val gateway = Gateway(endpoint, Department.STUDY, token)
@@ -293,7 +308,21 @@ class StudyApi(endpoint: Endpoint, token: Token) {
     private data class Quarantine(val entries: List<QuarantineEntry>)
 
     @Serializable
-    private data class StepRequest(val subject: String, val concept: String?)
+    private data class StepRequest(
+        val subject: String,
+        val concept: String?,
+        val activity: String = STANDARD,
+        @SerialName("ignore_fatigue") val ignoreFatigue: Boolean = false,
+    )
+
+    @Serializable
+    private data class HintRequest(val subject: String, val concept: String, @SerialName("step_id") val stepId: String)
+
+    @Serializable
+    private data class BossRequest(val subject: String, @SerialName("ignore_fatigue") val ignoreFatigue: Boolean = false)
+
+    @Serializable
+    private data class BossAnswer(val subject: String, @SerialName("boss_id") val bossId: String, val answer: String)
 
     @Serializable
     private data class AnswerRequest(
@@ -301,6 +330,8 @@ class StudyApi(endpoint: Endpoint, token: Token) {
         val concept: String,
         @SerialName("step_id") val stepId: String,
         val answer: String,
+        @SerialName("latency_ms") val latencyMs: Long? = null,
+        @SerialName("error_tag") val errorTag: String? = null,
     )
 
     suspend fun subjects(): Subjects = ApiJson.decodeFromString(gateway.get("v1", "study", "subjects"))
@@ -319,14 +350,36 @@ class StudyApi(endpoint: Endpoint, token: Token) {
         gateway.post(ApiJson.encodeToString(decision), "v1", "study", "quarantine")
     }
 
-    suspend fun step(subject: String, concept: String? = null): Step = ApiJson.decodeFromString(
-        gateway.post(
-            ApiJson.encodeToString(StepRequest(subject, concept)), "v1", "study", "step", timeout = MODEL_TIMEOUT,
-        ),
-    )
+    suspend fun step(
+        subject: String, concept: String? = null, activity: String = STANDARD, ignoreFatigue: Boolean = false,
+    ): Step {
+        val body = ApiJson.encodeToString(StepRequest(subject, concept, activity, ignoreFatigue))
+        return ApiJson.decodeFromString(gateway.post(body, "v1", "study", "step", timeout = MODEL_TIMEOUT))
+    }
 
-    suspend fun answer(step: Step, text: String): Graded {
-        val request = AnswerRequest(step.subject, step.concept!!, step.stepId!!, text)
+    /** Показ подсказки запоминает сервер: оценка с ней весит меньше. */
+    suspend fun hint(step: Step): Hint {
+        val body = ApiJson.encodeToString(HintRequest(step.subject, step.concept!!, step.stepId!!))
+        return ApiJson.decodeFromString(gateway.post(body, "v1", "study", "hint"))
+    }
+
+    suspend fun telemetry(): Telemetry = ApiJson.decodeFromString(gateway.get("v1", "study", "telemetry"))
+
+    suspend fun tree(subject: String): SkillTree = ApiJson.decodeFromString(gateway.get("v1", "study", "tree", subject))
+
+    /** Начатая контрольная возвращается та же, с оставшимся временем. */
+    suspend fun boss(subject: String, ignoreFatigue: Boolean = false): Boss {
+        val body = ApiJson.encodeToString(BossRequest(subject, ignoreFatigue))
+        return ApiJson.decodeFromString(gateway.post(body, "v1", "study", "boss", timeout = MODEL_TIMEOUT))
+    }
+
+    suspend fun answerBoss(boss: Boss, text: String): BossResult {
+        val body = ApiJson.encodeToString(BossAnswer(boss.subject, boss.bossId!!, text))
+        return ApiJson.decodeFromString(gateway.post(body, "v1", "study", "boss", "answer", timeout = MODEL_TIMEOUT))
+    }
+
+    suspend fun answer(step: Step, text: String, latencyMs: Long? = null, errorTag: String? = null): Graded {
+        val request = AnswerRequest(step.subject, step.concept!!, step.stepId!!, text, latencyMs, errorTag)
         val body = ApiJson.encodeToString(request)
         return ApiJson.decodeFromString(gateway.post(body, "v1", "study", "answer", timeout = MODEL_TIMEOUT))
     }

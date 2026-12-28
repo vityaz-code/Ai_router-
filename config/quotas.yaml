@@ -15,5 +15,8 @@ departments:   # сумма = 100
     share_percent: 50
   study:
     share_percent: 35
+    # Сколько процентов доли study за сутки может занять языковой трек. Остальное - школе.
+    sublimits:
+      languages: 40
   daily:
     share_percent: 15
