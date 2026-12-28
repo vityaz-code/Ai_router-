@@ -134,6 +134,34 @@ class FakeGateway : Dispatcher() {
         replies["POST /v1/study/boss/answer"] = """{"status":"graded","subject":"maths","scores":{"derivation":0.4,"calcul_litteral":0.9},
             "points":13.0,"feedback":"La dérivée est fausse.","on_time":true,"defeated":false,"recheck":["derivation"],
             "answer_check":{"status":"verified","reason":null,"notes":null},"verification":"verified"}"""
+        fun topic(id: String, name: String, points: Double, ready: Boolean, reason: String?, methods: String) =
+            """{"concept":"$id","name":"$name","points":$points,"ready":$ready,"reason":${reason?.let { "\"$it\"" }},"weakest":"redaction",
+            "dimensions":{},"methods":[$methods],"lessons":2,"last_lesson":"2026-12-18"}"""
+        val method = """{"id":"equation_tangente","name":"Équation de la tangente","taught":true,"points":null,"verified":false}"""
+        val topics = topic("derivation", "Dérivation", 11.2, false, "school_grade", method) + "," +
+            topic("calcul_litteral", "Calcul littéral", 17.0, true, null, "")
+        val dimensions = """"dimensions":{"terminologie":17.5,"methode":15.0,"transfert":null,"redaction":12.4}"""
+        fun phase(name: String, from: String, to: String, status: String, concepts: String) =
+            """{"phase":"$name","from":"2026-$from","to":"2026-$to","status":"$status","activity":"x","concepts":[$concepts]}"""
+        replies["GET /v1/study/readiness"] = """{"target":16.0,"out_of":20,"tests":[
+            {"id":"t1","subject":"maths","name":"Mathématiques","title":"DS n°2","kind":"ds","due":"2026-12-30","days_left":4,"since":"2026-12-01",
+             "scope":"cours","points":14.1,"ready":false,"weakest":"redaction",$dimensions,"topics":[$topics],"plan":[
+             ${phase("gaps", "12-26", "12-26", "today", "\"derivation\"")},
+             ${phase("flaw_hunt", "12-26", "12-27", "done", "")},
+             ${phase("boss", "12-28", "12-29", "next", "\"derivation\",\"calcul_litteral\"")}]},
+            {"id":"t2","subject":"espagnol","name":"Espagnol","title":"Interro vocabulaire","kind":"interro","due":"2026-12-27","days_left":1,
+             "since":null,"scope":"no_graph","points":null,"ready":false,"weakest":null,"dimensions":{},"topics":[],"plan":[]}],
+            "subjects":[{"subject":"maths","name":"Mathématiques","basis":"cours","lessons":9,"unmapped":1,"points":14.1,"ready":false,
+             "weakest":"redaction",$dimensions,"mastered":1,"topics":[$topics]}],
+            "grades":[{"id":"bbbbbbbbbbbb","subject":"maths","title":"DS dérivation","source":"school","date":"2026-12-15","grade":13.0,"out_of":20.0,
+             "points":13.0,"concepts":["derivation"],"scope":"title","losses":{"calcul":7.0},"basis":"history","feedback":null}],
+            "school":"ok","cours":{"status":"ok","sources":{}}}"""
+        replies["GET /v1/study/cours"] = """{"status":"ok","sources":{},"lessons":[],"total":9,"review":[
+            {"id":"cccccccccccc","source":"pronote","date":"2026-12-18","label":"MATHEMATIQUES","title":"Chapitre 4","text":"Fiche","subject":"maths",
+             "status":"review","reason":"concept_unknown","concepts":[],"methods":[],"candidates":["calcul_litteral","derivation"],"count":2}]}"""
+        replies["POST /v1/study/cours"] = """{"id":"cccccccccccc","review":0}"""
+        replies["POST /v1/study/grades"] = """{"id":"bbbbbbbbbbbb","subject":"maths","title":"DS","source":"manual","date":"2026-12-15","grade":13.0,
+            "out_of":20.0,"points":13.0,"concepts":["derivation"],"scope":"manual","losses":{"redaction":3.0},"basis":"teacher","feedback":null}"""
         fun item(id: String, title: String, missing: String?, attempts: Int) = """{"id":"$id","title":"$title","about":"желания и планы",
             "missing":${missing?.let { "\"$it\"" }},"mastery":${if (attempts > 0) 0.6 else 0.0},"closed":false,"dimensions":{},
             "srs":${if (attempts > 0) """{"interval":2,"due":"2026-12-30","reps":2,"lapses":1}""" else "null"},

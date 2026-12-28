@@ -22,6 +22,7 @@ DEFAULTS = {
     "courses": [],  # Classroom
     "work": {},  # id курса -> courseWork
     "submissions": {},
+    "materials": {},  # id курса -> courseWorkMaterial (le cours)
 }
 settings = dict(DEFAULTS)
 
@@ -267,9 +268,9 @@ async def revoked_token():
 # --- Google Classroom ---
 
 
-def classroom(request: Request, name: str, items: list[dict]):
+def classroom(request: Request, name: str, items: list[dict], target: str = "classroom"):
     """По одной записи на страницу, чтобы клиент обязан был листать."""
-    mode = modes.get("classroom", "ok")
+    mode = modes.get(target, "ok")
     if mode != "ok":
         return JSONResponse({"error": {"code": int(mode), "message": "mock"}}, int(mode))
     if request.headers.get("authorization") != "Bearer mock-access-token":
@@ -287,6 +288,12 @@ async def courses(request: Request):
 @app.get("/v1/courses/{course}/courseWork")
 async def course_work(course: str, request: Request):
     return classroom(request, "courseWork", settings["work"].get(course, []))
+
+
+@app.get("/v1/courses/{course}/courseWorkMaterials")
+async def course_materials(course: str, request: Request):
+    items = settings["materials"].get(course, [])
+    return classroom(request, "courseWorkMaterial", items, "materials")
 
 
 @app.get("/v1/courses/{course}/courseWork/-/studentSubmissions")

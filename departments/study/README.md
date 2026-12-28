@@ -4,8 +4,8 @@
 
 | Файл | Назначение |
 |---|---|
-| `config/study_subjects.yaml` | предметы, их алиасы и треки, класс ученика, порог низкой оценки |
-| `skills/<предмет>/graph.yaml` | граф понятий и их prérequis |
+| `config/study_subjects.yaml` | предметы, их алиасы и треки, класс ученика, порог низкой оценки, цель `target_grade` |
+| `skills/<предмет>/graph.yaml` | граф понятий, их prérequis и методы |
 | `dispatcher_prompt.md` | системный промпт школы |
 | `languages/{es,fr,en}.yaml`, `languages/prompt.md` | языковой трек: конструкции, форматы, интервалы и свой промпт |
 | `diaries/_template.md` | шаблон дневника понятия |
@@ -22,6 +22,8 @@
 /data/skills/<предмет>/mastery.json      карта мастерства
 /data/quarantine/<id>.json               неоднозначные записи
 /data/sync/state.json                    снимки источников и решения по карантину
+/data/sync/cours.json                    уроки за год и решения по ним
+/data/sync/grades.json                   оценки ниже цели и за что сняты баллы
 /data/telemetry/school.json              журнал ответов, веса форматов, серия дней, рейды и контрольные
 /data/telemetry/languages.json           то же для языков, отдельно
 /data/diaries/lang_{es,fr,en}/           дневники языков
@@ -38,11 +40,14 @@
 | `POST /v1/study/sync` | опросить источники: `{"force"?}` |
 | `GET /v1/study/sync` | задания, последние изменения и свежесть источников без опроса |
 | `GET`, `POST /v1/study/quarantine` | список и решение |
+| `GET`, `POST /v1/study/cours` | последние 200 уроков, очередь `review` и решение по уроку |
+| `GET /v1/study/readiness` | контрольные, готовность из 20, слабое измерение, план, пройдено и освоено |
+| `POST /v1/study/grades` | записать оценку или указать, за что сняли баллы |
 | `POST /v1/study/step` | следующий шаг: `{"subject", "concept"?, "activity"?, "ignore_fatigue"?}`, `activity` - `standard`, `flaw_hunt` или `raid` |
 | `POST /v1/study/hint` | подсказка к шагу: `{"subject", "concept", "step_id"}` |
 | `POST /v1/study/answer` | ответ ученика: `{"subject", "concept", "step_id", "answer", "latency_ms"?, "error_tag"?}` |
 | `GET /v1/study/tree/<предмет>` | карта: состояния тем и сколько ещё в тумане |
-| `POST /v1/study/boss`, `POST /v1/study/boss/answer` | контрольная на время: `{"subject", "ignore_fatigue"?}` и `{"subject", "boss_id", "answer"}` |
+| `POST /v1/study/boss`, `POST /v1/study/boss/answer` | контрольная на время: `{"subject", "concepts"?, "ignore_fatigue"?}` (`concepts` - темы, которые взять первыми) и `{"subject", "boss_id", "answer"}` |
 | `GET /v1/study/telemetry` | серия дней, усталость, веса форматов, последние 10 ответов |
 | `GET /v1/study/languages` | языки, конструкции, повторения, телеметрия, под-лимит |
 | `POST /v1/study/languages/{step,hint,answer}` | занятие языком: `{"language", "item"?, "format"?}`, дальше `{"language", "item", "step_id"}` и `"answer"` |
@@ -78,10 +83,13 @@ docker compose run --rm --no-deps router-study python -m pronotepy.create_login
 **Google Classroom.** Проще войти из приложения: «Подключения» → «Школа» → «Войти через Google», client нужен типа Desktop app ([как](../../mobile-app/README.md#вход-на-сайте-платформы)). Вручную, для `.env`:
 
 1. В [Google Cloud Console](https://console.cloud.google.com/) создай проект, включи Classroom API и заведи OAuth client типа Web application с redirect URI `https://developers.google.com/oauthplayground`.
-2. В [OAuth Playground](https://developers.google.com/oauthplayground) в настройках включи «Use your own OAuth credentials», впиши оба scope и войди аккаунтом ученика:
+2. В [OAuth Playground](https://developers.google.com/oauthplayground) в настройках включи «Use your own OAuth credentials», впиши три scope и войди аккаунтом ученика:
    `https://www.googleapis.com/auth/classroom.courses.readonly`
    `https://www.googleapis.com/auth/classroom.coursework.me.readonly`
+   `https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly` (материалы уроков)
 3. Получи refresh token и запиши: `STUDY_CLASSROOM_OAUTH='{"client_id":"...","client_secret":"...","refresh_token":"..."}'`
+
+Без третьего scope задания читаются как раньше, а источник получает `partial` с предупреждением `cours unavailable`. Вход, сделанный до версии 0.11.0, нужно повторить.
 
 Пока приложение в статусе Testing, Google отзывает refresh token через 7 дней: источник получит `auth_error`. Школьный администратор может запретить сторонние приложения, тогда вход не пройдёт.
 
@@ -128,9 +136,60 @@ docker compose run --rm --no-deps router-study python -m pronotepy.create_login
 
 Любую запись можно убрать: `{"id","action":"discard"}`.
 
+## Le cours и готовность к 16/20
+
+**Лента уроков** живёт отдельно: уроки не попадают в задания, события, карантин и `no_new_tasks`. Если её прочитать не удалось, источник становится `partial`, `no_new_tasks` - `null`, прежние уроки остаются.
+
+| Источник | Что читается | Чего не будет |
+|---|---|---|
+| PRONOTE | cahier de textes за 90 дней: название, текст и имена файлов каждого прошедшего урока. Один запрос на все недели | содержимого файлов; уроков, которые учитель не заполнил; всего, если школа закрыла вкладку |
+| Classroom | материалы курса за 90 дней по дате публикации | содержимого файлов; того, что учитель выложил в ленту сообщений; даты самого урока |
+| Почта | ничего | |
+
+pronotepy умеет читать урок только отдельным запросом на каждый, поэтому router сам обращается к той же странице `PageCahierDeTexte`. Это неофициальный интерфейс: после обновления PRONOTE он может сломаться, тогда будет `partial`.
+
+**Связь с графом.** Понятия и методы ищутся по `aliases` в названии урока, а если там пусто - в тексте. Метод, названный одним словом, засчитывается только рядом со своей темой. Учителя пишут по-разному, поэтому часть уроков попадёт в `review`:
+
+| `reason` | Решение, `POST /v1/study/cours` |
+|---|---|
+| `unknown_subject`, `ambiguous_subject`, `subject_not_followed` | `{"id","subject"}`, запоминается для всех уроков с этим названием |
+| `concept_unknown`, `too_many_concepts` | `{"id","concepts":[...]}`, действует на одинаковые уроки |
+| любой | `{"id","ignore":true}` |
+
+Уроки предмета без графа получают `no_graph` и решения не ждут.
+
+**Формула** (`router/study_readiness.py`), цель - `target_grade` из `config/study_subjects.yaml`, по умолчанию 16:
+
+```
+измерение = min(оценка понятия, оценки методов с уроков)     неизмеренное = 0
+тема      = 20 · min(terminologie, methode, transfert, redaction), вниз до 0.1
+тема      ≤ цель - 1, пока она не доказана
+контрольная = среднее по темам, но ≤ цель - 1, если не готова хотя бы одна
+```
+
+Не доказана (`reason`): `not_started`; `recheck`; `school_grade` - после школьной оценки ниже цели нужны два проверенных ответа на уровне цели; `weak`; `unproven` - меньше двух проверенных ответов; `methods` - метод с урока без проверенного ответа. Поэтому балл достигает цели, только если `ready: true`. Это оценка по занятиям здесь, а не прогноз школьной отметки: на реальных контрольных формула не проверялась.
+
+**Темы контрольной** (`scope`): `announced` - названы в самой контрольной; `cours` - пройденное с прошлого DS, а для interro с любой прошлой проверки; `unknown` - неизвестны, балла нет; `no_graph`.
+
+**План** отсчитывается от даты: последние 2 дня - `boss`, 3 дня перед ними - `flaw_hunt`, раньше - `gaps`. Если времени меньше, этапы сжимаются. `concepts` - что осталось. Этап закрыт (`done`), когда готовы все темы, по каждой за неделю был проверенный поиск ошибки или пробная сдана на уровень цели.
+
+**Оценка ниже цели** за последние 45 дней (из школы или вручную) один раз:
+
+1. превращает потерянные баллы в `error_tag`: каждые 4 балла весят как одна ошибка в занятии;
+2. тянет связанное измерение вниз: `hypothese`, `methode`, `calcul` → `methode`; `definition` → `terminologie`; `lecture` → `transfert`; `logique`, `redaction` → `redaction`;
+3. ставит тему в начало очереди, сразу после перепроверок.
+
+Откуда причина, видно в `basis`: `teacher` - указаны баллы, `feedback` - найдена по словам учителя, `history` - взяты прежние ошибки темы, `none`. Для `history` пункт 2 не выполняется: это догадка. PRONOTE и Classroom причину не передают, поэтому укажи её сам. Повтор той же оценки ничего не меняет, уточнение заменяет прежние веса ошибок.
+
+```bash
+study readiness
+study grades -d '{"subject":"maths","title":"DS suites","grade":13,"losses":{"redaction":2,"calcul":1.5}}'
+study grades -d '{"id":"ИЗ_ОТВЕТА","feedback":"Raisonnement incomplet, erreurs de calcul"}'
+```
+
 ## Адаптивный цикл
 
-1. Выбор понятия: сначала перепроверка, затем первое незакрытое. Если не закрыт prérequis, шаг будет по нему, даже когда запрошена другая тема.
+1. Выбор понятия: сначала перепроверка, затем темы со школьной оценкой ниже цели, затем первое незакрытое. Внутри понятия выбирается метод: сначала пройденные на уроках и ещё не проверенные, затем самый слабый. Если не закрыт prérequis, шаг будет по нему, даже когда запрошена другая тема.
 2. Gemini сверяет понятие с действующей программой (Éduscol, BO). Если его там нет, упражнения не будет: ответ - `not_in_program`, прежнее задание закрывается, и две недели понятие само не предлагается. Запросить его явно можно, тогда проверка повторится.
 3. Модель готовит объяснение и упражнение, Gemini проверяет их вместе с решением. Решение ученику не отдаётся.
 4. Ответ оценивается по четырём измерениям: `terminologie`, `methode`, `transfert`, `redaction`. Gemini проверяет и оценку.
@@ -182,6 +241,8 @@ docker compose run --rm --no-deps router-study python -m pronotepy.create_login
 **Под-лимит.** `study.sublimits.languages` в `config/quotas.yaml`: не больше 40% доли study (140 000 токенов в день). Когда он исчерпан, языки отвечают 429, а школа работает.
 
 ## Мосты и графы
+
+**Методы** описаны в `graph.yaml` у понятия: `methods: {<id>: {name, aliases}}`. Список стартовый, составлен вручную: добавляй формулировки своих учителей в `aliases`.
 
 **Мосты между предметами** записываются только так: `requires: ["maths:derivation >= 0.85"]`. Читается одно число из карты мастерства, дневники другого предмета не открываются. Пока мост закрыт, ответ - `blocked` со списком нужного.
 

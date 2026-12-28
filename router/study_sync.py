@@ -7,7 +7,6 @@
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import logging
 import re
@@ -21,7 +20,18 @@ from typing import Any
 from diaries import DiaryDamaged
 from fastapi import HTTPException
 from study_adaptive import Graphs, Mastery, write_json
-from study_connectors import PARIS, SOURCES, Connector, Fetched, Record, SourceError, Window
+from study_connectors import (
+    PARIS,
+    SOURCES,
+    Connector,
+    Fetched,
+    Record,
+    SourceError,
+    Window,
+    short_id,
+)
+from study_cours import Cours
+from study_grades import Grades
 from study_subjects import Subjects, normalize
 
 FETCH_TIMEOUT = 240
@@ -45,10 +55,6 @@ NUMBERED = re.compile(r"\b(dm|ds|tp|td|fiche)s? (?:n |no |numero )?(\d+)\b")
 
 def ref(record: Record) -> str:
     return f"{record.source}:{record.key}"
-
-
-def short_id(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()[:12]
 
 
 def terms(text: str) -> set[str]:
@@ -194,6 +200,8 @@ class Sync:
         self.subjects = subjects
         self.graphs = graphs
         self.mastery = mastery
+        self.cours = Cours(subjects, graphs)
+        self.grades = Grades(subjects, graphs, mastery, self.cours)
         self.replace(connectors)
         self.lock = asyncio.Lock()
 
@@ -278,6 +286,7 @@ class Sync:
             "detail": detail,
             "warnings": [],
         }
+        self.cours.merge(connector.name, fetched.lessons if fetched else None)
         if fetched is not None:
             previous = [Record.load(r) for r in new["records"]]
             # Сбой вкладки - не удаление записей: иначе завтра они вернулись бы как новые.
@@ -423,6 +432,12 @@ class Sync:
             if entry["id"] not in known
         ]
         state["items"] = dumped
+        self.cours.school(dumped, state["labels"])
+        # После контрольных: по ним и урокам видно, о чём была работа без темы в названии.
+        for new in dumped:
+            if new["kind"] == "grade":
+                concepts = new.get("concepts") or self.graphs.match(new["subject"], new["title"])
+                self.grades.from_school(new, concepts)
         state["events"] = (state["events"] + events)[-MAX_EVENTS:]
         self._save(state, quarantine)
         return events
@@ -544,6 +559,7 @@ class Sync:
             else None,
             "events": events,
             "quarantine": len(self.quarantine()),
+            "cours": self.cours.status(self.connectors) | {"review": len(self.cours.review())},
         }
 
     def current(self) -> dict[str, Any]:

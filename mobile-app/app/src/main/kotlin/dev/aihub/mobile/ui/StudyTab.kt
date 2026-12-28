@@ -37,7 +37,7 @@ import dev.aihub.mobile.StudyModel
 import dev.aihub.mobile.hubApp
 
 private val TRACKS = listOf(LensItem(false, "Лицей"), LensItem(true, "Языки"))
-private val VIEWS = listOf("learn" to "Занятие", "map" to "Карта", "school" to "Школа", "history" to "История")
+private val VIEWS = listOf("learn" to "Занятие", "ready" to "Готовность", "map" to "Карта", "school" to "Школа", "history" to "История")
 private const val BOSS = "boss"
 private val ACTIVITIES = listOf(STANDARD to "Шаг", FLAW_HUNT to "Найти ошибку", RAID to "Рейд", BOSS to "Контрольная")
 
@@ -75,6 +75,10 @@ private fun School(model: StudyModel) {
                     view = "learn" // готовый шаг появится там
                 }
             }
+        }
+        "ready" -> ReadinessView(model) { exam ->
+            boss = exam
+            view = "learn"
         }
         "school" -> Sources(model)
         else -> {
@@ -158,7 +162,8 @@ private fun CurrentStep(model: StudyModel, step: Step) = Section(step.name ?: "�
             if (step.requestedConcept != null && step.requestedConcept != step.concept) {
                 Notice("До темы «${step.requestedConcept}» не закрыта эта: начинаем с неё.")
             }
-            Muted("Режим: ${step.mode}, внимание на: ${step.dimension}")
+            Muted("Режим: ${step.mode}, внимание на: ${step.dimension?.let(::label)}")
+            step.method?.let { Muted("Метод: ${it.name}") }
             step.decision?.let { Muted(describe(it)) }
             if (model.tooEarly) Notice("Тема для тебя новая, поэтому сначала обычный шаг. Искать ошибки можно со следующего.")
             if (step.status == "disputed") Notice("Gemini нашёл ошибки в упражнении, поэтому оно отклонено. Запроси новый шаг.")

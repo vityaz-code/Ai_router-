@@ -94,4 +94,11 @@ class ReportsTest {
         assertEquals("0 мин", duration(-5))
         assertEquals("3 дн", duration(3 * DAY))
     }
+
+    @Test
+    fun `dates and points of the readiness screen`() {
+        assertEquals(listOf("30.12", "x"), listOf("2026-12-30", "x").map(::shortDate))
+        assertEquals(listOf("сегодня", "завтра", "через 5 дн"), listOf(0, 1, 5).map(::daysLeft))
+        assertEquals(listOf(12.5, 7.0, null, null, null), listOf(" 12,5", "7", "", "-1", "1e3").map(::parsePoints))
+    }
 }

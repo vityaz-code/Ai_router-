@@ -247,7 +247,7 @@ class GoogleSignIn(
             },
         )
         val granted = answer.scope.orEmpty().split(' ')
-        if (!granted.containsAll(scopes)) throw SignInError("Разрешены не все доступы. Начни заново и отметь все пункты.")
+        if (!granted.containsAll(scopes - OPTIONAL)) throw SignInError("Разрешены не все доступы. Начни заново и отметь все пункты.")
         val refresh = answer.refreshToken ?: throw SignInError("Google не выдал refresh token. Начни вход заново.")
         return GoogleGrant(input + mapOf("client_id" to clientId, "client_secret" to clientSecret, "refresh_token" to refresh))
     }
@@ -267,10 +267,14 @@ class GoogleSignIn(
         private const val POLL_MILLIS = 500 // как часто проверять отмену и срок
         private const val READ_MILLIS = 3000
         private const val MAX_LINE = 8192
+        private const val MATERIALS = "https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly"
+        /** Без материалов уроков задания всё равно читаются, а сервер скажет, чего не хватает. */
+        private val OPTIONAL = setOf(MATERIALS)
         private val SCOPES = mapOf(
             Form.CLASSROOM to listOf(
                 "https://www.googleapis.com/auth/classroom.courses.readonly",
                 "https://www.googleapis.com/auth/classroom.coursework.me.readonly",
+                MATERIALS,
             ),
             Form.GOOGLE_OAUTH to listOf(
                 "https://www.googleapis.com/auth/cloud-platform",

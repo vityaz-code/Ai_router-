@@ -16,6 +16,7 @@ import dev.aihub.core.BossResult
 import dev.aihub.core.CodingApi
 import dev.aihub.core.ConnectionApi
 import dev.aihub.core.Connections
+import dev.aihub.core.Cours
 import dev.aihub.core.DailyApi
 import dev.aihub.core.DailyChat
 import dev.aihub.core.DailyMessage
@@ -27,15 +28,18 @@ import dev.aihub.core.Field
 import dev.aihub.core.Form
 import dev.aihub.core.GoogleGrant
 import dev.aihub.core.GoogleSignIn
+import dev.aihub.core.GradeReport
 import dev.aihub.core.Graded
 import dev.aihub.core.HistoryEntry
 import dev.aihub.core.KeyUnavailable
+import dev.aihub.core.LessonDecision
 import dev.aihub.core.PendingTask
 import dev.aihub.core.Provider
 import dev.aihub.core.ProviderStatus
 import dev.aihub.core.QuarantineEntry
-import dev.aihub.core.School
+import dev.aihub.core.Readiness
 import dev.aihub.core.STANDARD
+import dev.aihub.core.School
 import dev.aihub.core.SchoolStatus
 import dev.aihub.core.SignInError
 import dev.aihub.core.SignInState
@@ -617,6 +621,13 @@ class StudyModel(app: HubApp) : Model(app) {
     var bossAnswer by mutableStateOf("")
     var bossResult by mutableStateOf<BossResult?>(null)
         private set
+    /** null и у старого сервера. */
+    var readiness by mutableStateOf<Readiness?>(null)
+        private set
+    var cours by mutableStateOf<Cours?>(null)
+        private set
+    /** Предмет и темы школьной контрольной, к которой готовит пробная. */
+    var bossTopics by mutableStateOf<Pair<String, List<String>>?>(null)
     val timer = ActiveTimer(app::elapsed)
 
     val subject get() = subjects?.find { it.id == subjectId }
@@ -644,6 +655,18 @@ class StudyModel(app: HubApp) : Model(app) {
             if (e.status == 404) null else throw e
         }
         tree?.let { tree = api.tree(it.subject) } // открытая карта не должна отставать
+        loadReadiness(api)
+    }
+
+    private suspend fun loadReadiness(api: StudyApi) {
+        try {
+            readiness = api.readiness()
+            cours = api.cours()
+        } catch (e: ApiException) {
+            if (e.status != 404) throw e
+            readiness = null
+            cours = null
+        }
     }
 
     private suspend fun loadSchool(api: StudyApi) {
@@ -656,6 +679,21 @@ class StudyModel(app: HubApp) : Model(app) {
         lastRun = null
         lastRun = api.sync(force)
         loadSchool(api)
+        loadReadiness(api)
+    }
+
+    fun resolveLesson(decision: LessonDecision) = run("Сохраняю решение") {
+        val api = api()
+        api.resolveLesson(decision)
+        loadReadiness(api)
+    }
+
+    /** onSaved очищает форму: при ошибке введённое остаётся. */
+    fun saveGrade(report: GradeReport, onSaved: () -> Unit) = run("Сохраняю оценку") {
+        val api = api()
+        api.saveGrade(report)
+        onSaved()
+        loadSubjects(api)
     }
 
     fun resolve(entry: QuarantineEntry, action: String, value: String?, remember: Boolean) = run("Сохраняю решение") {
@@ -709,7 +747,7 @@ class StudyModel(app: HubApp) : Model(app) {
     /** Отсчёт ведёт сервер, телефон показывает остаток, полученный вместе с заданием. */
     fun startBoss(subject: String, ignoreFatigue: Boolean = false) = run("Готовлю контрольную. Это может занять пару минут") {
         val since = app.storage.study.generation
-        val next = api().boss(subject, ignoreFatigue)
+        val next = api().boss(subject, ignoreFatigue, bossTopics?.takeIf { it.first == subject }?.second.orEmpty())
         if (next.bossId != boss?.bossId) bossAnswer = ""
         boss = next
         bossResult = null
@@ -773,6 +811,7 @@ class StudyModel(app: HubApp) : Model(app) {
         subjects = null; subjectId = null; sync = null; lastRun = null; quarantine = emptyList()
         step = null; graded = null; answer = ""; diary = null; history = emptyList()
         activity = STANDARD; hint = null; errorTag = null; telemetry = null; tree = null; tooEarly = false
+        readiness = null; cours = null; bossTopics = null
         timer.stop()
         closeBoss()
     }

@@ -87,6 +87,8 @@ private val LABELS = mapOf(
     "calcul" to "вычисление", "lecture" to "прочтение задания", "redaction" to "оформление",
     "accord" to "согласование", "temps" to "время глагола", "ordre" to "порядок слов", "article" to "артикль или предлог",
     "lexique" to "слово", "faux_ami" to "ложный друг", "registre" to "регистр", "orthographe" to "орфография",
+    // измерения школьной оценки, остальные два названы среди ошибок
+    "terminologie" to "термины", "transfert" to "перенос на новую задачу",
     // оценки языков
     "exactitude" to "правильность", "usage" to "естественность", "production" to "самостоятельность",
 )

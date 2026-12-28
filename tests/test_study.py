@@ -3,6 +3,7 @@
 import imaplib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -669,6 +670,9 @@ class FakePronote:
     logins: list = []
     grades_error = False
     lessons_error = False
+    cours_error: Exception | None = None
+    cours: list = []  # элементы ListeCahierDeTextes
+    start_day = TODAY - timedelta(days=100)
     after_login: Exception | None = None  # сбой запроса, который идёт сразу за входом
 
     def __init__(self, url, username, password, ent=None, token=False, **options):
@@ -690,7 +694,15 @@ class FakePronote:
     def post(self, function_name, onglet=None, data=None):
         if function_name == "ParametresUtilisateur" and self.after_login:
             raise self.after_login
+        if function_name == "PageCahierDeTexte":
+            assert onglet == 89 and re.fullmatch(r"\[\d+\.\.\d+\]", data["domaine"]["V"])
+            if self.cours_error:
+                raise self.cours_error
+            return {"dataSec": {"data": {"ListeCahierDeTextes": {"V": self.cours}}}}
         return {"dataSec": {"data": {"jetonConnexionAppliMobile": self.next_token}}}
+
+    def get_week(self, date):
+        return 1 + (date - self.start_day).days // 7
 
     def set_child(self, name):
         if name != "Alice":

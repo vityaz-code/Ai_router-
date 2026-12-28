@@ -210,6 +210,9 @@ fun BossFight(model: StudyModel, subject: Subject) {
                 Action("Начать всё равно", enabled = model.busy == null) { model.startBoss(subject.id, ignoreFatigue = true) }
             }
         }
+        model.bossTopics?.takeIf { it.first == subject.id }?.let { (_, topics) ->
+            Muted("Сначала темы школьной контрольной: ${topics.joinToString { id -> subject.concepts.find { it.id == id }?.name ?: id }}. Берутся те, где уже есть проверенный ответ.")
+        }
         SlideToConfirm("Сдвинь, чтобы начать", enabled = model.busy == null) { model.startBoss(subject.id) }
         Muted("Если контрольная уже идёт, откроется она же: время на сервере не останавливается.")
         return

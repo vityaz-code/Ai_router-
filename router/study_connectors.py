@@ -33,8 +33,11 @@ PARIS = ZoneInfo("Europe/Paris")
 TIMEOUT = 30
 MAX_TEXT = 8000
 SOURCES = ("pronote", "classroom", "mail")
+LESSON_SOURCES = ("pronote", "classroom")  # у почты ленты уроков нет
+LESSON_DAYS = 90  # учителя заполняют cahier de textes и задним числом
+MAX_LESSON_TEXT = 2000
 
-Kind = Literal["homework", "test", "grade", "message"]
+Kind = Literal["homework", "test", "grade", "message", "lesson"]
 log = logging.getLogger("uvicorn.error")
 
 
@@ -74,6 +77,8 @@ class Fetched:
     warnings: list[str] = field(default_factory=list)  # не пусто - прочитано не всё
     # Какие прежние записи относятся к непрочитанной части: их нельзя считать удалёнными.
     unread: list[Callable[[Record], bool]] = field(default_factory=list)
+    # Le cours - отдельная лента, в records её нет. None - не прочитана, прежняя остаётся.
+    lessons: list[Record] | None = None
 
 
 @dataclass(frozen=True)
@@ -93,9 +98,25 @@ def fingerprint(*values: str) -> str:
     return hashlib.sha256("\0".join(values).encode()).hexdigest()[:16]
 
 
+def short_id(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()[:12]
+
+
+def lessons_since() -> date:
+    return datetime.now(PARIS).date() - timedelta(days=LESSON_DAYS)
+
+
 def first_line(text: str) -> str:
     line = next((x.strip() for x in text.splitlines() if x.strip()), "")
     return line if len(line) <= 120 else line[:119] + "…"
+
+
+def html_text(html: str) -> str:
+    """Текст с переводами строк между блоками: иначе слова соседних строк слипаются."""
+    from bs4 import BeautifulSoup
+
+    text = BeautifulSoup(html, "html.parser").get_text("\n")
+    return "\n".join(line.strip() for line in text.splitlines() if line.strip())
 
 
 def is_test(text: str) -> bool:
@@ -265,7 +286,62 @@ class PronoteConnector:
             lambda: [self._grade(g) for g in client.current_period.grades],
             lambda old: old.kind == "grade",
         )
+        try:
+            result.lessons = self._lessons(client)
+        except Exception as exc:
+            # Уроки читаются последними и никогда не стоят заданий, что бы ни ответил PRONOTE.
+            result.warnings.append(f"cours unavailable: {type(exc).__name__}")
         return result
+
+    @staticmethod
+    def _lessons(client) -> list[Record]:
+        """Содержание прошедших уроков из cahier de textes, одним запросом на все недели.
+
+        Lesson.content в pronotepy не подходит: он делает запрос на каждый урок и ищет его по
+        номеру, а номер у еженедельного урока один на все недели. Предмет и дата есть в записи.
+        """
+        today = datetime.now(PARIS).date()
+        start = max(lessons_since(), client.start_day)
+        if start > today:
+            return []
+        weeks = f"[{client.get_week(start)}..{client.get_week(today)}]"
+        answer = client.post("PageCahierDeTexte", 89, {"domaine": {"_T": 8, "V": weeks}})
+        result: dict[str, Record] = {}
+        for entry in answer["dataSec"]["data"]["ListeCahierDeTextes"]["V"]:
+            moment = entry["Date"]["V"]
+            day = datetime.strptime(moment[:10], "%d/%m/%Y").date()
+            contents = entry["listeContenus"]["V"]
+            if not contents or not start <= day <= today:  # учитель может заполнить и будущее
+                continue
+            label = entry["Matiere"]["V"]["L"]
+            titles, texts, files, test = [], [], [], False
+            for content in contents:
+                title = (content.get("L") or "").strip()
+                text = html_text((content.get("descriptif") or {}).get("V") or "")
+                category = ((content.get("categorie") or {}).get("V") or {}).get("L") or ""
+                test = test or is_test(category) or "devoir sur table" in normalize(category)
+                titles += [title] if title else []
+                texts += [text] if text and text != title else []
+                files += [(f["L"], None) for f in content["ListePieceJointe"]["V"]]
+            text = "\n".join([*titles[1:], *texts])
+            if not titles and not text and not files and not test:
+                continue
+            record = Record(
+                "pronote",
+                "test" if test else "lesson",
+                label,
+                first_line(titles[0] if titles else text) or "Cours sans titre",
+                text[:MAX_LESSON_TEXT],
+                published=day.isoformat(),
+                attachments=tuple(files),
+            )
+            # Постоянного ID нет. Время и предмет одни и те же, даже когда учитель правит текст.
+            key, extra = f"{moment}|{label}", 1
+            while key in result:  # два урока группы в один час
+                extra += 1
+                key = f"{moment}|{label}|{extra}"
+            result[key] = replace(record, key=key)
+        return list(result.values())
 
     @staticmethod
     def _homework(item) -> Record:
@@ -332,11 +408,43 @@ class ClassroomConnector:
                 )
                 for course in courses:
                     records += self._course(client, course, window)
+                result = Fetched(records)
+                try:
+                    result.lessons = [r for c in courses for r in self._lessons(client, c)]
+                except SourceError as exc:
+                    hint = (
+                        ", sign in again and allow class materials" if "403" in exc.detail else ""
+                    )
+                    result.warnings.append(f"cours unavailable: {exc.detail}{hint}")
+                except (httpx2.HTTPError, KeyError, ValueError, TypeError, AttributeError) as exc:
+                    result.warnings.append(f"cours unavailable: {type(exc).__name__}")
         except httpx2.HTTPError as exc:
             raise SourceError("unavailable", type(exc).__name__) from None
         except (KeyError, ValueError, TypeError, AttributeError) as exc:
             raise SourceError("invalid_response", type(exc).__name__) from None
-        return Fetched(records)
+        return result
+
+    def _lessons(self, client: httpx2.Client, course: dict) -> list[Record]:
+        """Материалы учителя. Нужен свой scope: со старым входом Google отвечает 403."""
+        path, start = f"/v1/courses/{course['id']}/courseWorkMaterials", lessons_since().isoformat()
+        result = []
+        for item in self._pages(client, path, "courseWorkMaterial"):
+            published = (item.get("scheduledTime") or item["creationTime"])[:10]
+            if published < start:
+                continue
+            result.append(
+                Record(
+                    self.name,
+                    "lesson",
+                    course["name"],
+                    first_line(item["title"]),
+                    item.get("description", "")[:MAX_LESSON_TEXT],
+                    key=f"{course['id']}/{item['id']}/cours",
+                    published=published,
+                    attachments=self._attachments(item),
+                )
+            )
+        return result
 
     @staticmethod
     def _pages(client: httpx2.Client, path: str, field_name: str, **params) -> list[dict]:
@@ -545,9 +653,7 @@ class ImapConnector:
         except (LookupError, UnicodeError):
             text = ""
         if body and body.get_content_type() == "text/html":
-            from bs4 import BeautifulSoup
-
-            text = BeautifulSoup(text, "html.parser").get_text("\n")
+            text = html_text(text)
         text = "\n".join(line.strip() for line in text.splitlines() if line.strip())[:MAX_TEXT]
         try:
             published = parsedate_to_datetime(str(message["date"])).astimezone(PARIS).date()

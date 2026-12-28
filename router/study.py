@@ -1,19 +1,24 @@
 """HTTP API отдела study: предметы, синхронизация, карантин, шаг обучения."""
 
 from datetime import date
-from typing import Annotated, ClassVar, Literal
+from datetime import date as date_type  # в моделях есть поле date
+from typing import Annotated, Any, ClassVar, Literal
 
 from dispatch import Dispatcher
 from fastapi import APIRouter, Header
 from fastapi.responses import PlainTextResponse
 from metering import DEPENDENCIES, Hex, Id, Latency, Meter, ReservationId, Text
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from settings import Settings, StrictModel
 from state import Reservation, State
-from study_adaptive import Activity, Choice, Tutor
+from study_adaptive import ERROR_TAGS, Activity, Choice, Tutor
 from study_modes import Boss, skill_tree
+from study_readiness import Readiness
 from study_sync import Sync
 from telemetry import Log
+
+MAX_LESSONS = 200
+ErrorTag = Literal[tuple(ERROR_TAGS)]
 
 
 class SyncRequest(StrictModel):
@@ -77,6 +82,7 @@ class AnswerRequest(HintRequest):
 
 class BossRequest(StrictModel):
     subject: Id
+    concepts: list[Id] = Field(default=[], max_length=20)  # о чём будет школьная контрольная
     ignore_fatigue: bool = False
 
 
@@ -86,12 +92,66 @@ class BossAnswer(StrictModel):
     answer: Text
 
 
+class LessonDecision(StrictModel):
+    """Ровно одно: предмет (для всех уроков с таким названием), понятия или "не нужно"."""
+
+    id: Hex
+    subject: Id | None = None
+    concepts: list[Id] | None = Field(default=None, min_length=1, max_length=5)
+    ignore: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def check(self):
+        if len(self.given) != 1:
+            raise ValueError("give exactly one of subject, concepts, ignore")
+        return self
+
+    @property
+    def given(self) -> list[tuple[str, Any]]:
+        names = ("subject", "concepts", "ignore")
+        return [(n, v) for n in names if (v := getattr(self, n)) is not None]
+
+
+Points = Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)]
+
+
+class GradeRequest(StrictModel):
+    """Новая оценка (subject, title, grade) или причина потерь у известной (id)."""
+
+    id: Hex | None = None
+    subject: Id | None = None
+    title: str = Field(default="", max_length=120)
+    grade: Points | None = None
+    out_of: float = Field(default=20, gt=0, le=100, allow_inf_nan=False)
+    date: date_type | None = None
+    concepts: list[Id] = Field(default=[], max_length=5)
+    losses: dict[ErrorTag, Points] = {}  # тип ошибки -> сколько баллов сняли
+    feedback: str | None = Field(default=None, max_length=2000)  # слова учителя
+
+    @model_validator(mode="after")
+    def check(self):
+        new = (self.subject, self.grade)
+        if self.id:
+            if any(v is not None for v in new) or self.title or self.date:
+                raise ValueError("a known grade takes only concepts, losses and feedback")
+            if not (self.concepts or self.losses or self.feedback):
+                raise ValueError("give concepts, losses or feedback")
+        elif None in new or not self.title.strip():
+            raise ValueError("a new grade needs subject, title and grade")
+        elif self.grade > self.out_of:
+            raise ValueError("grade is above out_of")
+        elif self.date and self.date > date_type.today():
+            raise ValueError("the date is in the future")
+        return self
+
+
 def study_router(
     settings: Settings, dispatcher: Dispatcher, state: State, sync: Sync, log: Log
 ) -> APIRouter:
     subjects, graphs, mastery = sync.subjects, sync.graphs, sync.mastery
-    tutor = Tutor(settings, dispatcher, state, subjects, graphs, mastery, log)
+    tutor = Tutor(settings, dispatcher, state, subjects, graphs, mastery, log, sync.cours)
     boss = Boss(tutor)
+    readiness = Readiness(tutor, sync)
     meter = Meter(settings, state)
     router = APIRouter(dependencies=DEPENDENCIES)
 
@@ -140,6 +200,42 @@ def study_router(
     async def resolve_quarantine(body: Decision):
         return await sync.resolve(body.id, body.action, body.value, body.remember)
 
+    @router.get("/v1/study/cours")
+    async def list_lessons():
+        """Уроки и очередь: что не удалось связать с графом."""
+        lessons = sync.cours.lessons()
+        return sync.cours.status(sync.connectors) | {
+            "lessons": [lesson.public() for lesson in lessons[:MAX_LESSONS]],
+            "total": len(lessons),
+            "review": sync.cours.review(lessons),
+        }
+
+    @router.post("/v1/study/cours")
+    async def resolve_lesson(body: LessonDecision):
+        ((action, value),) = body.given
+        sync.cours.decide(body.id, action, value)
+        return {"id": body.id, "review": len(sync.cours.review())}
+
+    # --- готовность к контрольным ---
+
+    @router.get("/v1/study/readiness")
+    async def show_readiness():
+        return readiness.report()
+
+    @router.post("/v1/study/grades")
+    async def log_grade(body: GradeRequest):
+        return sync.grades.log(
+            entry_id=body.id,
+            subject=body.subject,
+            title=body.title.strip(),
+            grade=body.grade,
+            out_of=body.out_of,
+            day=body.date,
+            concepts=body.concepts,
+            losses=body.losses,
+            feedback=body.feedback,
+        )
+
     # --- обучение ---
 
     @router.get("/v1/study/tree/{subject}")
@@ -163,10 +259,15 @@ def study_router(
         tutor.check_pending(body.subject, body.concept, body.step_id)
         return tutor.reserve_answer(body.subject, body.concept, body.answer, ceiling)
 
+    def check_topics(body: BossRequest) -> None:
+        for concept in body.concepts:
+            graphs.get(body.subject, concept)
+
     def reserve_boss(body: BossRequest, ceiling: int) -> Reservation:
-        if boss.halt(body.subject, body.ignore_fatigue):
+        check_topics(body)
+        if boss.halt(body.subject, body.ignore_fatigue, body.concepts):
             return state.reserve(0, 0, ceiling)
-        return boss.reserve_start(body.subject, ceiling)
+        return boss.reserve_start(body.subject, ceiling, body.concepts)
 
     def reserve_boss_answer(body: BossAnswer, ceiling: int) -> Reservation:
         boss.check_pending(body.subject, body.boss_id)
@@ -236,12 +337,15 @@ def study_router(
     @router.post("/v1/study/boss")
     async def start_boss(body: BossRequest, x_reservation: ReservationId = None):
         """Повторный запрос до конца срока вернёт ту же контрольную с оставшимся временем."""
-        ready = boss.halt(body.subject, body.ignore_fatigue)
+        check_topics(body)
+        ready = boss.halt(body.subject, body.ignore_fatigue, body.concepts)
         reservation = meter.claim(x_reservation, lambda ceiling: reserve_boss(body, ceiling))
         if ready:
             state.release(reservation)
             return ready
-        return await meter.run(reservation, lambda: boss.start(body.subject, reservation))
+        return await meter.run(
+            reservation, lambda: boss.start(body.subject, reservation, body.concepts)
+        )
 
     @router.post("/v1/study/boss/answer")
     async def answer_boss(body: BossAnswer, x_reservation: ReservationId = None):

@@ -35,13 +35,26 @@ def test_client_speaks_the_real_contract(make_stack, mock, monkeypatch, scenario
         monkeypatch.setenv("CLASSROOM_OAUTH", oauth)
         monkeypatch.setenv("CLASSROOM_BASE_URL", mock.url)
     stack = make_stack(budget=10_000_000)
+    today = datetime.now(UTC).isoformat()
     due = datetime.now(UTC) + timedelta(days=5)
     due = {"year": due.year, "month": due.month, "day": due.day}
     mock.set(
         {"gemini": "500"} if scenario == "study" else {},
         answer=ANSWERS[scenario],
         courses=[{"id": "1", "name": "Maths"}, {"id": "2", "name": "LV2"}],
-        work={c: [{"id": c, "title": f"DM {c}", "dueDate": due}] for c in ("1", "2")},
+        work={
+            "1": [
+                {"id": "1", "title": "DM 1", "dueDate": due},
+                {"id": "3", "title": "DS de mathématiques", "dueDate": due},
+            ],
+            "2": [{"id": "2", "title": "DM 2", "dueDate": due}],
+        },
+        materials={
+            "1": [
+                {"id": "7", "title": "Suites : somme de termes", "creationTime": today},
+                {"id": "8", "title": "Chapitre 4", "creationTime": today},
+            ]
+        },
     )
     env = os.environ | {"AIHUB_CONTRACT": stack.url, "AIHUB_SCENARIO": scenario}
     env |= {f"AIHUB_TOKEN_{d.upper()}": token for d, token in TOKENS.items()}

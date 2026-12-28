@@ -17,6 +17,10 @@ student:
 # Оценка ниже этой доли максимума (0.5 = меньше 10/20) помечает тему на перепроверку.
 low_grade_ratio: 0.5
 
+# Цель из 20. Готовность к контрольной достигает её, только если ни одно из четырёх измерений
+# (terminologie, methode, transfert, redaction) не ниже. Оценка ниже цели усиливает практику темы.
+target_grade: 16.0
+
 levels: [sixieme, cinquieme, quatrieme, troisieme, seconde, premiere, terminale]
 
 tracks:

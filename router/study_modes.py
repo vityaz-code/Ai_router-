@@ -1,6 +1,7 @@
 """Карта с туманом войны и Boss Fight - контрольная на время по нескольким понятиям предмета."""
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from statistics import fmean
 from typing import Any
@@ -115,14 +116,19 @@ class Boss:
         self.tutor = tutor
         self.log = tutor.log
 
-    def _pick(self, subject: str) -> list[str]:
-        """Проверенные понятия: сначала те, что дольше не попадали в контрольную, затем слабые."""
+    def _pick(self, subject: str, wanted: Sequence[str] = ()) -> list[str]:
+        """Проверенные понятия: сначала wanted (темы школьной контрольной), затем те, что дольше
+        не попадали в пробную, затем слабые."""
         nodes = self.tutor.covered(subject)
         pool = [c for c, node in nodes.items() if node["verified_answers"]]
 
-        def order(concept: str) -> tuple[str, float]:
+        def order(concept: str) -> tuple[bool, str, float]:
             node = nodes[concept]
-            return node["engine"]["boss_at"] or "", self.tutor.mastery.value(node)
+            return (
+                concept not in wanted,
+                node["engine"]["boss_at"] or "",
+                self.tutor.mastery.value(node),
+            )
 
         return sorted(pool, key=order)[:MAX_CONCEPTS]
 
@@ -134,11 +140,13 @@ class Boss:
             return boss
         return None
 
-    def halt(self, subject: str, ignore_fatigue: bool) -> dict[str, Any] | None:
+    def halt(
+        self, subject: str, ignore_fatigue: bool, wanted: Sequence[str] = ()
+    ) -> dict[str, Any] | None:
         """Ответ без обращения к моделям: начатая контрольная или причина, почему её не будет."""
         if boss := self.open(subject):
             return self._public(subject, boss)
-        concepts = self._pick(subject)
+        concepts = self._pick(subject, wanted)
         if len(concepts) < MIN_CONCEPTS:
             return {
                 "status": "locked",
@@ -203,16 +211,19 @@ class Boss:
         system = self.tutor.settings.dispatcher_prompt + BOSS_GRADE_PROMPT
         return Prompt(system, [{"role": "user", "content": content}])
 
-    def reserve_start(self, subject: str, ceiling: int) -> Reservation:
-        return self.tutor.reserve(self._start_prompt(subject, self._pick(subject)), 0, ceiling)
+    def reserve_start(self, subject: str, ceiling: int, wanted: Sequence[str] = ()) -> Reservation:
+        prompt = self._start_prompt(subject, self._pick(subject, wanted))
+        return self.tutor.reserve(prompt, 0, ceiling)
 
     def reserve_answer(self, subject: str, answer: str, ceiling: int) -> Reservation:
         boss = self.log.get("bosses", subject)
         return self.tutor.reserve(self._grade_prompt(subject, boss, answer), 0, ceiling)
 
-    async def start(self, subject: str, reservation: Reservation) -> dict[str, Any]:
+    async def start(
+        self, subject: str, reservation: Reservation, wanted: Sequence[str] = ()
+    ) -> dict[str, Any]:
         with self.tutor.exclusive(subject, "*boss"):
-            concepts = self._pick(subject)
+            concepts = self._pick(subject, wanted)
             prompt = self._start_prompt(subject, concepts)
             provider, text, answer = await self.tutor.ask(prompt, reservation)
             question, expected = block(text, "question"), block(text, "expected")

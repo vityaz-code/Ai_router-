@@ -274,6 +274,7 @@ data class Step(
     @SerialName("error_tags") val errorTags: Map<String, String>? = null, // flaw_hunt: из чего выбирать
     @SerialName("hint_available") val hintAvailable: Boolean = false,
     val raid: Raid? = null,
+    val method: MethodRef? = null, // какой метод темы тренируется
 )
 
 @Serializable
@@ -319,7 +320,7 @@ class StudyApi(endpoint: Endpoint, token: Token) {
     private data class HintRequest(val subject: String, val concept: String, @SerialName("step_id") val stepId: String)
 
     @Serializable
-    private data class BossRequest(val subject: String, @SerialName("ignore_fatigue") val ignoreFatigue: Boolean = false)
+    private data class BossRequest(val subject: String, val concepts: List<String> = emptyList(), @SerialName("ignore_fatigue") val ignoreFatigue: Boolean = false)
 
     @Serializable
     private data class BossAnswer(val subject: String, @SerialName("boss_id") val bossId: String, val answer: String)
@@ -363,13 +364,24 @@ class StudyApi(endpoint: Endpoint, token: Token) {
         return ApiJson.decodeFromString(gateway.post(body, "v1", "study", "hint"))
     }
 
+    suspend fun readiness(): Readiness = ApiJson.decodeFromString(gateway.get("v1", "study", "readiness"))
+
+    suspend fun cours(): Cours = ApiJson.decodeFromString(gateway.get("v1", "study", "cours"))
+
+    suspend fun resolveLesson(decision: LessonDecision) {
+        gateway.post(ApiJson.encodeToString(decision), "v1", "study", "cours")
+    }
+
+    suspend fun saveGrade(report: GradeReport): SchoolGrade =
+        ApiJson.decodeFromString(gateway.post(ApiJson.encodeToString(report), "v1", "study", "grades"))
+
     suspend fun telemetry(): Telemetry = ApiJson.decodeFromString(gateway.get("v1", "study", "telemetry"))
 
     suspend fun tree(subject: String): SkillTree = ApiJson.decodeFromString(gateway.get("v1", "study", "tree", subject))
 
     /** Начатая контрольная возвращается та же, с оставшимся временем. */
-    suspend fun boss(subject: String, ignoreFatigue: Boolean = false): Boss {
-        val body = ApiJson.encodeToString(BossRequest(subject, ignoreFatigue))
+    suspend fun boss(subject: String, ignoreFatigue: Boolean = false, concepts: List<String> = emptyList()): Boss {
+        val body = ApiJson.encodeToString(BossRequest(subject, concepts, ignoreFatigue))
         return ApiJson.decodeFromString(gateway.post(body, "v1", "study", "boss", timeout = MODEL_TIMEOUT))
     }
 

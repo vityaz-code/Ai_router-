@@ -381,6 +381,91 @@ class AppTest {
     }
 
     @Test
+    fun `readiness leads from the test to today's exercise`() {
+        maths()
+        click("Готовность")
+        wait("DS n°2")
+        screen.onNodeWithContentDescription("Готовность, DS n°2: 14,1 из 20, цель 16").assertExists()
+        screen.onAllNodesWithText("Слабее всего: оформление").assertCountEquals(2)
+        screen.onNodeWithText("термины 17,5, метод 15, перенос на новую задачу не проверялось, оформление 12,4").assertExists()
+        screen.onNodeWithText("Пройдено после 01.12: Dérivation, Calcul littéral").assertExists()
+        screen.onNodeWithText("нет графа понятий", substring = true).assertExists()
+        screen.onNodeWithText("освоено 1 из 2").assertExists()
+        shot("study-ready")
+        click("Показать темы")
+        wait("в школе сняли баллы")
+        screen.onNodeWithText("Методы с уроков: Équation de la tangente (не проверен)").performScrollTo()
+        shot("study-ready-topics")
+        requests()
+        click("Начать: закрыть пробелы")
+        wait("Calculer")
+        assertEquals("""{"subject":"maths","concept":"derivation"}""", sent("/v1/study/step"))
+    }
+
+    @Test
+    fun `school test topics go into the mock exam`() {
+        gateway.replies.computeIfPresent("GET /v1/study/readiness") { _, body ->
+            body.replace(""""to":"2026-12-29","status":"next"""", """"to":"2026-12-29","status":"today"""")
+        }
+        maths()
+        click("Готовность")
+        click("К пробной контрольной")
+        wait("Сначала темы школьной контрольной: Dérivation, Calcul littéral")
+        requests()
+        click("Сдвинь, чтобы начать")
+        wait("Осталось 24:00")
+        assertEquals("""{"subject":"maths","concepts":["derivation","calcul_litteral"]}""", sent("/v1/study/boss"))
+    }
+
+    @Test
+    fun `lesson and lost points are explained once`() {
+        maths()
+        click("Готовность")
+        wait("Уроки без темы: 1")
+        requests()
+        screen.onAllNodesWithText("Dérivation").onFirst().performScrollTo()
+        click("Dérivation")
+        click("Назначить тему")
+        until { app.study.busy == null }
+        assertEquals("""{"id":"cccccccccccc","concepts":["derivation"]}""", sent("/v1/study/cours"))
+
+        click("Указать, за что сняли")
+        click("вычисление")
+        type("Снято баллов", "1,5")
+        click("Добавить ещё одну причину")
+        wait("Снято: вычисление 1,5")
+        click("оформление")
+        type("Снято баллов", "3")
+        shot("study-ready-grade")
+        click("Сохранить")
+        until { screen.onAllNodesWithText("Снято баллов").fetchSemanticsNodes().isEmpty() }
+        assertEquals("""{"id":"bbbbbbbbbbbb","losses":{"calcul":1.5,"redaction":3.0}}""", sent("/v1/study/grades"))
+
+        click("Записать оценку")
+        type("Название работы", "Interro")
+        type("Оценка", "11,5")
+        type("Что написал учитель", "Calculs faux")
+        gateway.failures["POST /v1/study/grades"] = 503
+        click("Сохранить")
+        until { app.study.error != null }
+        screen.onNodeWithText("Interro").assertExists() // введённое не пропало
+        gateway.failures.clear()
+        requests()
+        click("Сохранить")
+        until { screen.onAllNodesWithText("Снято баллов").fetchSemanticsNodes().isEmpty() }
+        assertEquals("""{"subject":"maths","title":"Interro","grade":11.5,"out_of":20.0,"feedback":"Calculs faux"}""", sent("/v1/study/grades"))
+    }
+
+    @Test
+    @Config(qualifiers = "+night")
+    fun `readiness in the dark`() {
+        maths()
+        click("Готовность")
+        wait("DS n°2")
+        shot("study-ready-dark")
+    }
+
+    @Test
     fun `telemetry is shown under the hood`() {
         maths()
         wait("Дней подряд: 4, лучшая серия: 9")
@@ -458,11 +543,13 @@ class AppTest {
 
     @Test
     fun `an older server without telemetry still gives lessons`() {
-        for (path in listOf("telemetry", "languages")) gateway.replies.remove("GET /v1/study/$path")
+        for (path in listOf("telemetry", "languages", "readiness", "cours")) gateway.replies.remove("GET /v1/study/$path")
         maths()
         click("Следующий шаг")
         wait("Calculer")
         screen.onAllNodesWithText("Под капотом").assertCountEquals(0)
+        click("Готовность")
+        wait("Этот сервер готовность ещё не считает")
     }
 
     @Test
@@ -776,7 +863,8 @@ class AppTest {
     }
 
     private val granted = """{"refresh_token":"REFRESH-SECRET","scope":"https://www.googleapis.com/auth/classroom.courses.readonly
-        https://www.googleapis.com/auth/classroom.coursework.me.readonly"}""".replace(Regex("\\s+"), " ")
+        https://www.googleapis.com/auth/classroom.coursework.me.readonly
+        https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly"}""".replace(Regex("\\s+"), " ")
 
     private fun answerGoogle(page: Uri, query: String = "code=CODE") = thread {
         val url = "${page.getQueryParameter("redirect_uri")}/?state=${page.getQueryParameter("state")}&$query"

@@ -134,9 +134,9 @@ fun TactileSlider(value: Int, count: Int, label: String, state: String, modifier
     )
 }
 
-/** Та же линия только для чтения: доля от 0 до 1. */
+/** Та же линия только для чтения: доля от 0 до 1. goal - засечка цели. */
 @Composable
-fun ScaleBar(share: Float, modifier: Modifier = Modifier) {
+fun ScaleBar(share: Float, modifier: Modifier = Modifier, goal: Float? = null) {
     val scheme = MaterialTheme.colorScheme
     val value = share.coerceIn(0f, 1f)
     Spacer(
@@ -145,6 +145,10 @@ fun ScaleBar(share: Float, modifier: Modifier = Modifier) {
             val y = center.y
             drawLine(scheme.outlineVariant, Offset(stroke, y), Offset(size.width - stroke, y), stroke, StrokeCap.Round)
             if (value > 0f) drawLine(scheme.primary, Offset(stroke, y), Offset(stroke + (size.width - stroke * 2) * value, y), stroke, StrokeCap.Round)
+            goal?.let {
+                val x = stroke + (size.width - stroke * 2) * it.coerceIn(0f, 1f)
+                drawLine(scheme.onSurface, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
+            }
         },
     )
 }

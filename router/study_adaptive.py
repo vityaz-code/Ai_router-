@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from statistics import fmean
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import telemetry
 import yaml
@@ -37,6 +37,9 @@ from state import Reservation, State
 from study_subjects import ID, Subjects, find_phrases, normalize
 from telemetry import Log, read_json, write_json
 from workspaces import NotFound
+
+if TYPE_CHECKING:
+    from study_cours import Cours
 
 ROLE = "study_explain"
 CLOSED = 0.85
@@ -190,11 +193,17 @@ class Bridge:
         return f"{self.subject}:{self.concept} >= {self.level}"
 
 
+class MethodConfig(StrictModel):
+    name: str
+    aliases: list[str] = []
+
+
 class ConceptConfig(StrictModel):
     name: str
     level: str
     aliases: list[str] = []
     requires: list[str] = []
+    methods: dict[str, MethodConfig] = {}  # что ученик должен уметь делать
 
 
 class GraphConfig(StrictModel):
@@ -228,6 +237,8 @@ class Graphs:
             raise RuntimeError(f"{where}: bad concept id")
         if concept.level not in levels:
             raise RuntimeError(f"{where}: unknown level {concept.level!r}")
+        if bad := [m for m in concept.methods if not ID.fullmatch(m)]:
+            raise RuntimeError(f"{where}: bad method ids {bad}")
         for item in concept.requires:
             target = self.parse(item)
             if isinstance(target, str):
@@ -286,6 +297,26 @@ class Graphs:
                 phrases.setdefault(normalize(alias), set()).add(concept_id)
         return sorted(find_phrases(text, phrases))
 
+    def find(self, subject: str, text: str) -> tuple[set[str], set[str]]:
+        """(понятия, методы "понятие:метод" этих понятий).
+
+        Метод из нескольких слов означает и своё понятие. Одно слово ("distance", "univers")
+        слишком общее: такой метод засчитывается, только если понятие названо отдельно.
+        """
+        phrases: dict[str, set[str]] = {}
+        for concept_id, concept in self.concepts.get(subject, {}).items():
+            for alias in (concept_id.replace("_", " "), *concept.aliases):
+                phrases.setdefault(normalize(alias), set()).add(concept_id)
+            for method_id, method in concept.methods.items():
+                for alias in (method_id.replace("_", " "), *method.aliases):
+                    named = phrases.setdefault(normalize(alias), set())
+                    named.add(f"{concept_id}:{method_id}")
+                    if " " in normalize(alias):
+                        named.add(concept_id)
+        found = find_phrases(text, phrases)
+        concepts = {f for f in found if ":" not in f}
+        return concepts, {f for f in found if ":" in f and f.split(":")[0] in concepts}
+
 
 # --- карта мастерства ---
 
@@ -305,6 +336,8 @@ class Mastery:
     def get(self, subject: str, concept: str) -> dict[str, Any]:
         empty = {"dimensions": {}, "verified_answers": 0, "recheck": None, "pending": None}
         empty["outside_program"] = None  # дата, когда Gemini не нашёл понятие в программе
+        empty["methods"] = {}  # метод -> {"dimensions", "verified"}
+        empty["calibration"] = None  # школьная оценка ниже цели, ещё не отработанная
         node = empty | self._load(subject).get(concept, {})
         # Понятия, начатые до появления телеметрии, продолжают со стартовых значений.
         return node | {"engine": telemetry.new_engine() | node.get("engine", {})}
@@ -349,8 +382,15 @@ class Mastery:
         latency_ms: int | None = None,
         tag: str | None = None,
         keep_pending: bool = False,
+        method: str | None = None,
     ) -> dict:
         node = self.get(subject, concept)
+        if method:
+            skill = node["methods"].setdefault(method, {"dimensions": {}, "verified": 0})
+            for name, score in scores.items():
+                old = skill["dimensions"].get(name)
+                skill["dimensions"][name] = telemetry.ema(old, score, verified, hint)
+            skill["verified"] += verified and not hint
         for name, score in scores.items():
             old = node["dimensions"].get(name)
             node["dimensions"][name] = telemetry.ema(old, score, verified, hint)
@@ -359,6 +399,11 @@ class Mastery:
         node["verified_answers"] += verified
         if verified and node["recheck"] and not hint and min(scores.values()) >= CLOSED:
             node["recheck"] = None
+        enough = quality * 20 >= self.subjects.catalog.target_grade
+        if verified and node["calibration"] and not hint and enough:
+            node["calibration"]["left"] -= 1
+            if node["calibration"]["left"] <= 0:
+                node["calibration"] = None
         if not keep_pending:
             node["pending"] = None
         self.save(subject, concept, node)
@@ -374,6 +419,11 @@ class Mastery:
             "outside_program": self.outside(node),
             "engine": telemetry.public_engine(node["engine"]),
         }
+
+
+def school_points(node: dict[str, Any]) -> float:
+    """Школьная оценка, которую ещё надо отработать. Нет такой - в конец очереди."""
+    return node["calibration"]["points"] if node["calibration"] else 100.0
 
 
 # --- выбор шага ---
@@ -404,6 +454,7 @@ class Plan:
     tier: int
     tag: str | None  # подсаженная (flaw_hunt) или самая частая ошибка
     tired: bool
+    method: str | None = None  # какой метод понятия тренировать
 
     def public(self) -> dict[str, Any]:
         """Подсаженный тип ошибки не раскрывается: его и надо найти."""
@@ -421,8 +472,10 @@ class Tutor:
         graphs: Graphs,
         mastery: Mastery,
         log: Log,
+        cours: "Cours",
     ):
         self.log = log
+        self.cours = cours
         self.settings = settings
         self.dispatcher = dispatcher
         self.state = state
@@ -498,15 +551,20 @@ class Tutor:
     def _raid_target(self, subject: str) -> str | None:
         """Первая незакрытая цель рейда. Рейд создаётся, если его ещё нет, а пробелы есть."""
         nodes = self.covered(subject)
-        gaps = {c: n for c, n in nodes.items() if not self.mastery.closed(n)}
+        gaps = {c: n for c, n in nodes.items() if not self.mastery.closed(n) or n["calibration"]}
         raid = self.log.get("raids", subject)
         if raid:
             left = [t for t in raid["targets"] if not t["done"] and t["concept"] in gaps]
             if left:
                 return left[0]["concept"]
             self.log.put("raids", subject, None)
-        # Сначала перепроверка (забытое или провал в школе), затем самое слабое.
-        ranked = sorted(gaps, key=lambda c: (not gaps[c]["recheck"], self.mastery.value(gaps[c])))
+
+        # Сначала перепроверка, затем темы с оценкой ниже цели, затем самое слабое.
+        def order(concept: str) -> tuple[bool, float, float]:
+            node = gaps[concept]
+            return not node["recheck"], school_points(node), self.mastery.value(node)
+
+        ranked = sorted(gaps, key=order)
         if not ranked:
             return None
         targets = [
@@ -542,6 +600,9 @@ class Tutor:
             raise NotFound(f"subject has no concept graph: {subject}")
         nodes = {c: self.mastery.get(subject, c) for c in concepts}
         order = [c for c in concepts if nodes[c]["recheck"]]
+        # Потерянные в школе баллы важнее новых тем: сначала там, где потеряно больше.
+        lost = [c for c in concepts if nodes[c]["calibration"] and not nodes[c]["recheck"]]
+        order += sorted(lost, key=lambda c: school_points(nodes[c]))
         order += [
             c
             for c, config in concepts.items()
@@ -566,9 +627,22 @@ class Tutor:
             return "reprise", weakest
         if not node["dimensions"]:
             return "diagnostic", weakest
-        if self.mastery.closed(node):
+        if self.mastery.closed(node) and not node["calibration"]:
             return "consolidation", "transfert"
         return "lecon", weakest
+
+    def _method(self, subject: str, concept: str, node: dict[str, Any]) -> str | None:
+        """Сначала методы с уроков: непроверенные, потом самый слабый. Уроков нет - любые."""
+        methods = list(self.graphs.get(subject, concept).methods)
+        taught = self.cours.topics(subject).get(concept, {"methods": []})["methods"]
+        known = node["methods"]
+
+        def order(method: str) -> tuple[bool, float]:
+            skill = known.get(method)
+            weakest = min(skill["dimensions"].values()) if skill and skill["verified"] else 0.0
+            return method not in taught, weakest
+
+        return min(methods, key=order, default=None)
 
     def plan(self, subject: str, concept: str, activity: Activity) -> Plan:
         node = self.mastery.get(subject, concept)
@@ -588,6 +662,7 @@ class Tutor:
             max(telemetry.MIN_TIER, engine["tier"] - tired),
             tag,
             tired,
+            self._method(subject, concept, node),
         )
 
     # --- промпты ---
@@ -610,8 +685,13 @@ class Tutor:
         return Prompt(PROGRAM_PROMPT, [{"role": "user", "content": content}])
 
     def _materials(self, subject: str, concept: str) -> str:
-        """Последние задания предмета, где упомянуто это понятие."""
+        """Что было на уроках по понятию и последние задания, где оно упомянуто."""
         parts, size = [], 0
+        for text in self.cours.documents(subject, concept):
+            if size + len(text) > MAX_MATERIALS // 2:
+                break
+            size += len(text)
+            parts.append(text)
         files = [p for p in self.subjects.folder("materials", subject).glob("*.md") if p.is_file()]
         for path in sorted(files, key=lambda p: p.stat().st_mtime, reverse=True):
             text = path.read_text(encoding="utf-8")
@@ -624,13 +704,17 @@ class Tutor:
 
     def _step_prompt(self, subject: str, concept: str, plan: Plan) -> Prompt:
         tag = f"{plan.tag} ({ERROR_TAGS[plan.tag]})" if plan.tag else "aucune"
+        method = ""
+        if plan.method:
+            config = self.graphs.get(subject, concept).methods[plan.method]
+            method = f"Méthode visée : {config.name}\n"
         what = "Erreur à glisser" if plan.activity == "flaw_hunt" else "Erreur fréquente"
         content = (
             f"<carnet>\n{self.context(subject, concept)}\n</carnet>\n"
             f"<documents>\n{self._materials(subject, concept)}\n</documents>\n"
             f"{self._notion(subject, concept)}\nMode : {plan.mode}\n"
             f"Dimension visée : {plan.dimension} ({DIMENSIONS[plan.dimension]})\n"
-            f"Activité : {plan.activity}\nPalier : {plan.tier} sur {telemetry.MAX_TIER}\n"
+            f"{method}Activité : {plan.activity}\nPalier : {plan.tier} sur {telemetry.MAX_TIER}\n"
             f"Format : {plan.format} ({FORMATS[plan.format]})\n{what} : {tag}"
         )
         return Prompt(
@@ -742,6 +826,7 @@ class Tutor:
                     "format": plan.format,
                     "tier": plan.tier,
                     "tag": plan.tag if flaw_hunt else None,
+                    "method": plan.method,
                 }
                 self.mastery.save(subject, concept, node)
             if unverified:
@@ -756,6 +841,7 @@ class Tutor:
                 "mode": plan.mode,
                 "dimension": plan.dimension,
                 "activity": plan.activity,
+                "method": self.method_name(subject, concept, plan.method),
                 "decision": plan.public(),
                 "error_tags": ERROR_TAGS if flaw_hunt else None,
                 "raid": self._raid_progress(subject) if plan.activity == "raid" else None,
@@ -780,6 +866,10 @@ class Tutor:
                 "provider": provider,
                 "usage": {"total_tokens": usage + answer.prompt_tokens + answer.completion_tokens},
             }
+
+    def method_name(self, subject: str, concept: str, method: str | None) -> dict | None:
+        config = self.graphs.get(subject, concept).methods.get(method or "")
+        return {"id": method, "name": config.name} if config else None
 
     def _outside_program(
         self, choice: Choice, subject: str, node: dict[str, Any], program: FactsCheck, usage: int
@@ -987,7 +1077,14 @@ class Tutor:
             tag=tag,
         )
         return self.mastery.update(
-            subject, concept, scores, verified, hint=hint, latency_ms=latency, tag=tag
+            subject,
+            concept,
+            scores,
+            verified,
+            hint=hint,
+            latency_ms=latency,
+            tag=tag,
+            method=pending.get("method"),
         )
 
 

@@ -8,6 +8,7 @@ import java.net.URI
 import java.security.MessageDigest
 import java.util.Base64
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -29,7 +30,8 @@ class SignInTest {
     @Volatile private var now = 0L
     private val google = MockWebServer().apply { start() }
     private val input = mapOf("client_id" to " 1-a.apps.googleusercontent.com ", "client_secret" to "CLIENT-SECRET", "refresh_token" to "")
-    private val classroom = "https://www.googleapis.com/auth/classroom.courses.readonly https://www.googleapis.com/auth/classroom.coursework.me.readonly"
+    private val classroom = "https://www.googleapis.com/auth/classroom.courses.readonly https://www.googleapis.com/auth/classroom.coursework.me.readonly" +
+        " https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly"
 
     @After
     fun stop() = google.close()
@@ -144,9 +146,15 @@ class SignInTest {
         runBlocking {
             val google = signIn()
             val port = google.page.queryParameter("redirect_uri")!!.toHttpUrl().port
-            async(Dispatchers.IO) { google.use { it.awaitCode() } }.cancelAndJoin()
+            async(start = CoroutineStart.UNDISPATCHED) { google.use { it.awaitCode() } }.cancelAndJoin() // отмена уже во время ожидания
             ServerSocket(port, 1, InetAddress.getByName("127.0.0.1")).close() // порт свободен
         }
+    }
+
+    @Test
+    fun `homework still works without access to class materials`() = signIn().use { google ->
+        answer("""{"refresh_token":"r","scope":"${classroom.substringBeforeLast(' ')}"}""")
+        assertEquals("r", runBlocking { google.exchange("c") }.values["refresh_token"])
     }
 
     @Test

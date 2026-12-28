@@ -128,6 +128,25 @@ check "LV2 в карантине" '"reason":"ambiguous_subject"' "$(study study 
 mock '{"modes": {"gemini": "500"}, "answer": "<question>\nQ\n</question>\n<expected>\nE\n</expected>"}'
 check "шаг без Gemini: [UNVERIFIED]" '"verification":"\[UNVERIFIED\]"' "$(study study step -d '{"subject":"maths"}')"
 check "carnet: [UNVERIFIED]" '\[UNVERIFIED\] vérification indisponible' "$(study study diaries/maths/calcul_litteral)"
+check "coding в readiness: 403" 'HTTP/1.1 403' "$(study coding readiness)"
+check "daily в cours: 403" 'HTTP/1.1 403' "$(study daily cours)"
+DAY=$(date -u '+%Y-%m-%dT00:00:00Z')
+LESSONS="\"courses\": [{\"id\":\"1\",\"name\":\"Maths\"}], \"work\": {\"1\": [{\"id\":\"9\",\"title\":\"DS de maths\",\"dueDate\":$DUE}]},
+  \"materials\": {\"1\": [{\"id\":\"1\",\"title\":\"Suites\",\"creationTime\":\"$DAY\"},{\"id\":\"2\",\"title\":\"Chapitre 4\",\"creationTime\":\"$DAY\"}]}"
+mock "{$LESSONS}"
+OUT=$(study study sync -d '{"force":true}')
+check "le cours прочитан отдельно от заданий" '"cours":\{"status":"ok".*"review":1' "$OUT"
+OUT=$(study study readiness)
+check "готовность: цель 16, тема с урока, план" '"target":16.0.*"scope":"cours".*"concept":"suites".*"phase":"flaw_hunt"' "$OUT"
+mock "{\"modes\": {\"materials\": \"403\"}, $LESSONS}"
+OUT=$(study study sync -d '{"force":true}')
+check "нет доступа к урокам: partial" '"classroom":\{"status":"partial"' "$OUT"
+check "и «нет новых задач» не заявлено" '"no_new_tasks":null' "$OUT"
+check "прежние уроки на месте" '"total":2' "$(study study cours)"
+OUT=$(study study grades -d '{"subject":"maths","title":"DS suites","grade":12,"losses":{"redaction":4}}')
+check "оценка 12/20 разобрана" '"losses":\{"redaction":4.0\},"basis":"teacher".*"points":12.0' "$OUT"
+mock '{"modes": {"gemini": "500"}, "answer": "<question>\nQ\n</question>\n<expected>\nE\n</expected>"}'
+
 check "контрольная без проверенных ответов закрыта" '"status":"locked"' "$(study study boss -d '{"subject":"maths"}')"
 OUT=$(study study tree/maths)
 check "карта: доступное и туман" '"state":"started"|"state":"open".*"fog":[1-9]' "$OUT"

@@ -1,6 +1,8 @@
 # Граф понятий предмета. requires - что должно быть закрыто раньше (prérequis).
 # Понятие другого предмета - только явным мостом: "maths:derivation >= 0.85".
-# aliases ищутся в названиях контрольных и заданий, чтобы связать их с понятием.
+# aliases ищутся в названиях контрольных, заданий и уроков, чтобы связать их с понятием.
+# methods - что ученик должен уметь делать. Метод, названный на уроке (по id или aliases), входит в
+# готовность к контрольной и тренируется первым. Список составлен вручную, дополняй его по урокам.
 #
 # ПРОГРАММА: BO n° 14 от 2 апреля 2026 (arrêté du 26 février 2026, MENE2602917A), с rentrée 2026
 # для seconde и première. Для terminale до rentrée 2027 действует программа 2019 года.
@@ -14,85 +16,142 @@ concepts:
     name: "Calcul littéral : développer, factoriser, identités remarquables"
     level: seconde
     aliases: [calcul litteral, factorisation, identites remarquables]
+    methods:
+      developper_factoriser: {name: Développer et factoriser une expression, aliases: [developper, factoriser, double distributivite]}
+      identites: {name: Reconnaître une identité remarquable, aliases: [identite remarquable]}
   equations:
     name: Équations et inéquations du premier degré
     level: seconde
     aliases: [equations, inequations]
     requires: [calcul_litteral]
+    methods:
+      resoudre_equation: {name: "Résoudre une équation, produit nul compris", aliases: [equation produit nul, resolution d equations, resoudre une equation]}
+      tableau_signes: {name: Dresser un tableau de signes, aliases: [tableau de signes, etude de signe]}
   fonctions:
     name: "Fonctions : image, antécédent, courbe, variations"
     level: seconde
-    aliases: [generalites sur les fonctions, fonctions de reference]
+    aliases: [notion de fonction, generalites sur les fonctions, fonctions de reference]
     requires: [equations]
+    methods:
+      lire_courbe: {name: Lire images et antécédents sur une courbe, aliases: [lecture graphique, image et antecedent, images et antecedents]}
+      comparer_images: {name: Comparer des images avec les variations, aliases: [comparer des images]}
   droites:
     name: "Droites du plan : coefficient directeur, équation de droite"
     level: seconde
     aliases: [equation de droite, equations de droites, droites du plan, coefficient directeur]
     requires: [equations]
+    methods:
+      coefficient_directeur: {name: Calculer un coefficient directeur}
+      equation_droite: {name: Déterminer une équation de droite, aliases: [equation reduite, equation cartesienne]}
+      position_relative: {name: Étudier la position relative de deux droites, aliases: [position relative de deux droites, droites paralleles]}
   vecteurs:
     name: Vecteurs du plan
     level: seconde
     aliases: [vecteurs, vecteur]
     requires: [calcul_litteral]
+    methods:
+      colinearite: {name: Montrer une colinéarité avec le déterminant, aliases: [vecteurs colineaires]}
+      chasles: {name: Décomposer avec la relation de Chasles, aliases: [relation de chasles]}
   probabilites:
     name: Probabilités sur un ensemble fini
     level: seconde
     aliases: [probabilites]
+    methods:
+      denombrer: {name: Modéliser et dénombrer les issues, aliases: [univers, equiprobabilite]}
+      reunion_intersection: {name: "Calculer la probabilité d'une réunion", aliases: [reunion et intersection]}
   # BO 2026: перенесено из première в seconde (tableaux croisés, arbres pondérés).
   probabilites_conditionnelles:
     name: "Probabilités conditionnelles : tableaux croisés, arbres pondérés, indépendance"
     level: seconde
     aliases: [probabilites conditionnelles, arbre pondere, tableau croise, independance]
     requires: [probabilites]
+    methods:
+      arbre_pondere: {name: Construire et exploiter un arbre pondéré, aliases: [arbres ponderes]}
+      tableau_croise: {name: Lire une probabilité dans un tableau croisé, aliases: [tableaux croises]}
+      tester_independance: {name: "Tester l'indépendance de deux événements", aliases: [evenements independants]}
   # BO 2026: стала функцией de référence в seconde.
   valeur_absolue:
     name: "Valeur absolue : distance, intervalles, fonction valeur absolue"
     level: seconde
     aliases: [valeur absolue]
     requires: [fonctions]
+    methods:
+      distance: {name: Traduire une valeur absolue en distance, aliases: [distance entre deux reels]}
   second_degre:
     name: Fonctions polynômes et équations du second degré
     level: premiere
     aliases: [second degre, trinome, discriminant]
     requires: [equations, fonctions]
+    methods:
+      discriminant: {name: Résoudre avec le discriminant}
+      forme_canonique: {name: Mettre sous forme canonique}
+      signe_trinome: {name: "Étudier le signe d'un trinôme", aliases: [signe du trinome]}
   suites:
     name: "Suites numériques : arithmétiques et géométriques"
     level: premiere
     aliases: [suites, suite arithmetique, suite geometrique]
     requires: [fonctions]
+    methods:
+      nature_suite: {name: "Démontrer la nature d'une suite", aliases: [montrer qu une suite est arithmetique, montrer qu une suite est geometrique]}
+      terme_general: {name: Exprimer le terme général, aliases: [forme explicite]}
+      somme_termes: {name: Calculer une somme de termes, aliases: [somme des termes, somme de termes, sommes de termes]}
   derivation:
     name: "Dérivation : nombre dérivé, tangente, fonction dérivée"
     level: premiere
     aliases: [derivation, derivee, derivees, nombre derive, tangente]
     requires: [fonctions, droites, second_degre]
+    methods:
+      taux_variation: {name: Calculer un nombre dérivé par le taux de variation, aliases: [taux de variation, taux d accroissement]}
+      equation_tangente: {name: "Déterminer l'équation d'une tangente", aliases: [equation de la tangente]}
+      derivee_formules: {name: Dériver avec les formules, aliases: [formules de derivation, derivee d un produit, derivee d un quotient]}
   variations:
     name: Variations et extremums d'une fonction par le signe de la dérivée
     level: premiere
     aliases: [variations, tableau de variations, extremum, optimisation]
     requires: [derivation]
+    methods:
+      signe_derivee: {name: Étudier le signe de la dérivée, aliases: [signe de la derivee]}
+      tableau_variations: {name: Dresser un tableau de variations, aliases: [tableaux de variations, tableau de variation]}
   exponentielle:
     name: Fonction exponentielle
     level: premiere
     aliases: [exponentielle]
     requires: [variations]
+    methods:
+      proprietes_exp: {name: Simplifier avec les propriétés algébriques, aliases: [proprietes algebriques de l exponentielle]}
+      equation_exp: {name: Résoudre une équation avec exponentielle, aliases: [equations avec exponentielle]}
   # BO 2026: по обзорам, функции cos и sin и тригонометрические уравнения ушли в terminale.
   trigonometrie:
     name: "Trigonométrie : cercle trigonométrique, cosinus et sinus d'un réel"
     level: premiere
     aliases: [trigonometrie, cercle trigonometrique]
     requires: [fonctions]
+    methods:
+      cercle_trigo: {name: Placer un réel sur le cercle trigonométrique, aliases: [radian, radians]}
+      valeurs_remarquables: {name: Utiliser les valeurs remarquables, aliases: [angles associes]}
   produit_scalaire:
     name: Produit scalaire
     level: premiere
     aliases: [produit scalaire]
     requires: [vecteurs, trigonometrie]
+    methods:
+      calcul_scalaire: {name: Choisir une expression du produit scalaire, aliases: [projete orthogonal]}
+      orthogonalite: {name: Démontrer une orthogonalité, aliases: [vecteurs orthogonaux]}
+      al_kashi: {name: "Utiliser la formule d'Al-Kashi", aliases: [formule d al kashi]}
   limites:
     name: Limites de suites et de fonctions
     level: terminale
     aliases: [limites, limite, asymptote]
     requires: [suites, exponentielle]
+    methods:
+      operations_limites: {name: Lever une forme indéterminée, aliases: [forme indeterminee, formes indeterminees]}
+      comparaison: {name: Conclure par comparaison ou encadrement, aliases: [theoreme des gendarmes]}
   integration:
     name: Primitives et calcul intégral
     level: terminale
     aliases: [primitives, integrales, integration, calcul integral]
     requires: [variations, limites]
+    methods:
+      chercher_primitive: {name: Déterminer une primitive, aliases: [primitive]}
+      integration_parties: {name: Intégrer par parties, aliases: [integration par parties]}
+      aire_courbe: {name: Calculer une aire sous une courbe, aliases: [aire sous la courbe]}

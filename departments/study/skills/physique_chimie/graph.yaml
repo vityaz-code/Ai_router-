@@ -5,48 +5,78 @@ concepts:
     name: "Quantité de matière, masse molaire et concentration"
     level: seconde
     aliases: [quantite de matiere, mole, masse molaire, concentration]
+    methods:
+      calcul_mole: {name: Calculer une quantité de matière}
+      dilution: {name: Préparer une solution par dilution ou dissolution, aliases: [dissolution, facteur de dilution]}
   vecteur_vitesse:
     name: "Description d'un mouvement : référentiel, vecteur position, vecteur vitesse"
     level: seconde
     aliases: [vecteur vitesse, referentiel, description du mouvement]
     requires: ["maths:vecteurs >= 0.85"]
+    methods:
+      tracer_vitesse: {name: Tracer un vecteur vitesse, aliases: [chronophotographie]}
+      choisir_referentiel: {name: Choisir et décrire un référentiel, aliases: [relativite du mouvement]}
   forces:
     name: Modéliser une action par une force, principe d'inertie
     level: seconde
     aliases: [forces, principe d inertie]
     requires: ["maths:vecteurs >= 0.85"]
+    methods:
+      bilan_forces: {name: Faire un bilan des forces, aliases: [bilan des forces, diagramme objet interaction]}
+      appliquer_inertie: {name: "Appliquer le principe d'inertie", aliases: [premiere loi de newton]}
   somme_forces:
     name: Somme des forces et variation du vecteur vitesse
     level: premiere
     aliases: [somme des forces, variation du vecteur vitesse, mouvement d un systeme]
     requires: [vecteur_vitesse, forces]
+    methods:
+      relier_variation: {name: Relier somme des forces et variation de vitesse, aliases: [relation approchee]}
   energie_mecanique:
     name: Travail d'une force, énergie cinétique, énergie mécanique
     level: premiere
     aliases: [energie mecanique, energie cinetique, travail d une force]
     requires: [somme_forces]
+    methods:
+      calculer_travail: {name: "Calculer le travail d'une force", aliases: [travail du poids, travail des forces]}
+      theoreme_energie: {name: "Appliquer le théorème de l'énergie cinétique", aliases: [theoreme de l energie cinetique]}
+      conservation: {name: "Exploiter la conservation de l'énergie mécanique", aliases: [conservation de l energie mecanique]}
   avancement:
     name: "Avancement d'une réaction, réactif limitant"
     level: premiere
     aliases: [tableau d avancement, reactif limitant, avancement]
     requires: [quantite_matiere]
+    methods:
+      tableau_avancement: {name: "Dresser un tableau d'avancement"}
+      trouver_limitant: {name: Identifier le réactif limitant, aliases: [avancement maximal]}
   oxydoreduction:
     name: Réactions d'oxydoréduction
     level: premiere
     aliases: [oxydoreduction, oxydo reduction, redox]
     requires: [avancement]
+    methods:
+      demi_equations: {name: Équilibrer des demi-équations électroniques, aliases: [demi equation electronique, demi equations electroniques]}
+      reconnaitre_couple: {name: "Identifier oxydant, réducteur et couple", aliases: [couple oxydant reducteur, couples redox]}
   titrage_colorimetrique:
     name: Titrage avec suivi colorimétrique
     level: premiere
     aliases: [titrage, dosage]
     requires: [oxydoreduction]
+    methods:
+      equivalence: {name: "Exploiter l'équivalence", aliases: [volume equivalent, relation a l equivalence]}
+      protocole_titrage: {name: Décrire le protocole du titrage, aliases: [burette]}
   cinematique:
     name: Vecteurs vitesse et accélération comme dérivées du vecteur position
     level: terminale
     aliases: [cinematique, vecteur acceleration]
     requires: [somme_forces, "maths:derivation >= 0.85"]
+    methods:
+      deriver_position: {name: Dériver le vecteur position, aliases: [equations horaires]}
+      repere_frenet: {name: Utiliser le repère de Frenet, aliases: [mouvement circulaire uniforme]}
   lois_newton:
     name: Deuxième loi de Newton et mouvement dans un champ uniforme
     level: terminale
     aliases: [lois de newton, deuxieme loi de newton, chute libre]
     requires: [cinematique, "maths:integration >= 0.85"]
+    methods:
+      appliquer_newton2: {name: Appliquer la deuxième loi de Newton}
+      trajectoire: {name: "Établir l'équation d'une trajectoire", aliases: [equation de la trajectoire, mouvement parabolique]}

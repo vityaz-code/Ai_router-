@@ -4,22 +4,37 @@ concepts:
     name: "Analyse de la phrase : propositions et fonctions"
     level: seconde
     aliases: [grammaire, propositions, analyse de la phrase]
+    methods:
+      decouper_propositions: {name: Délimiter et nommer les propositions, aliases: [proposition subordonnee, propositions subordonnees]}
+      identifier_fonctions: {name: Identifier les fonctions grammaticales, aliases: [fonctions grammaticales]}
   figures_de_style:
     name: Figures de style et leurs effets
     level: seconde
     aliases: [figures de style, procedes litteraires]
+    methods:
+      nommer_effet: {name: Nommer un procédé et analyser son effet, aliases: [metaphore, anaphore, oxymore]}
   analyse_lineaire:
     name: "Explication linéaire d'un texte"
     level: premiere
     aliases: [explication lineaire, lecture lineaire, analyse lineaire]
     requires: [analyse_phrase, figures_de_style]
+    methods:
+      mouvements_texte: {name: Dégager les mouvements du texte, aliases: [mouvements du texte]}
+      citer_interpreter: {name: "Citer, nommer le procédé, interpréter", aliases: [citer et interpreter]}
   commentaire:
     name: Commentaire de texte littéraire
     level: premiere
     aliases: [commentaire, commentaire compose, commentaire de texte]
     requires: [analyse_lineaire]
+    methods:
+      problematique_commentaire: {name: Formuler un projet de lecture, aliases: [projet de lecture]}
+      plan_commentaire: {name: Construire un plan de commentaire, aliases: [plan du commentaire, plan de commentaire]}
   dissertation:
     name: Dissertation sur œuvre intégrale
     level: premiere
     aliases: [dissertation]
     requires: [analyse_lineaire]
+    methods:
+      analyser_sujet: {name: Analyser le sujet et problématiser, aliases: [analyse du sujet]}
+      plan_dissertation: {name: Construire un plan dialectique, aliases: [plan dialectique, plan de dissertation, plan de la dissertation]}
+      exploiter_exemple: {name: "Exploiter un exemple de l'œuvre", aliases: [parcours associe]}
