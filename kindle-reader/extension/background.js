@@ -24,7 +24,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true; // keep the channel open for the async response
 });
 
-async function readPage(tabId, { voice, rate }) {
+async function readPage(tabId, { voice, rate, crop_top, crop_bottom }) {
   const image = await capture(tabId);
   await chrome.tabs.sendMessage(tabId, { type: "captured" });
 
@@ -33,7 +33,9 @@ async function readPage(tabId, { voice, rate }) {
     response = await fetch(ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ image_base64: image.split(",", 2)[1], voice, rate }),
+      body: JSON.stringify({
+        image_base64: image.split(",", 2)[1], voice, rate, crop_top, crop_bottom,
+      }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (error) {
@@ -60,15 +62,22 @@ async function imageWidth(dataUrl) {
 }
 
 async function capture(tabId) {
-  // captureVisibleTab takes whichever tab is active, so make sure it is ours.
-  const tab = await chrome.tabs.get(tabId);
-  if (!tab.active) throw new Error("Keep the book tab in front while a page loads.");
-  try {
-    return await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
-  } catch (error) {
-    if (/permission|activeTab/i.test(error.message)) {
-      throw new Error("Click the extension's toolbar icon twice, then press Play.");
+  for (let attempt = 1; ; attempt++) {
+    // captureVisibleTab takes whichever tab is active, so make sure it is ours.
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab.active) throw new Error("Keep the book tab in front while a page loads.");
+    try {
+      return await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+    } catch (error) {
+      // Chrome allows two screenshots per second. Cached pages load faster than that.
+      if (/MAX_CAPTURE_VISIBLE_TAB/.test(error.message) && attempt < 4) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        continue;
+      }
+      if (/permission|activeTab/i.test(error.message)) {
+        throw new Error("Click the extension's toolbar icon twice, then press Play.");
+      }
+      throw error;
     }
-    throw error;
   }
 }

@@ -22,6 +22,9 @@
   const NEXT_PAGE_SELECTOR = "#kr-chevron-right, .kr-chevron-container-right";
   const CHEVRON_SELECTOR = "[id^='kr-chevron'], [class*='kr-chevron']";
   const PAGE_KEYS = ["ArrowLeft", "ArrowRight", "PageUp", "PageDown"];
+  // Kindle's toolbar and footer, as fractions of the window height.
+  const CROP_TOP = 0.08;
+  const CROP_BOTTOM = 0.08;
   const PAGE_TURN_MS = 1200;
   const GLIDE_SECONDS = 0.09;
 
@@ -152,7 +155,8 @@
   // ------------------------------------------------------------ state
 
   const audio = new PagePlayer();
-  let words = []; // boxes in CSS pixels, sorted by start time
+  let words = []; // boxes in CSS pixels of the window, sorted by start time
+  let anchor = null; // page element the boxes move with, and where it was
   let pageText = ""; // text of the last page read, to notice a failed page turn
   let current = -1;
   let frame = 0;
@@ -180,27 +184,61 @@
     generation++;
     audio.unload();
     words = [];
+    anchor = null;
     current = -1;
     mark.style.display = "none";
   }
 
   // ------------------------------------------------------------ loading
 
+  /**
+   * The part of the window that a screenshot shows, in CSS pixels. Differs from
+   * the whole window only while the page is pinch-zoomed. innerWidth is used
+   * because, unlike visualViewport.width, it includes scrollbars, as screenshots do.
+   */
+  function visibleArea() {
+    const { scale = 1, offsetLeft = 0, offsetTop = 0 } = window.visualViewport ?? {};
+    return {
+      left: offsetLeft, top: offsetTop,
+      width: window.innerWidth / scale, height: window.innerHeight / scale,
+    };
+  }
+
+  /** Crop fractions of the screenshot that remove only the toolbar and footer. */
+  function cropFor(area) {
+    const fraction = (pixels) => Math.min(0.9, Math.max(0, pixels / area.height));
+    const footer = window.innerHeight * (1 - CROP_BOTTOM);
+    return {
+      crop_top: fraction(window.innerHeight * CROP_TOP - area.top),
+      crop_bottom: fraction(area.top + area.height - footer),
+    };
+  }
+
+  function findAnchor(area) {
+    const element = document.elementFromPoint(
+      area.left + area.width / 2, area.top + area.height / 2,
+    );
+    if (!element) return null;
+    const { left, top } = element.getBoundingClientRect();
+    return { element, left, top };
+  }
+
   async function requestPage() {
-    const viewportWidth = window.innerWidth;
     // Keep the player and the highlight out of the screenshot.
     host.style.visibility = "hidden";
     await nextFrame();
     await nextFrame();
+    const area = visibleArea();
+    const foundAnchor = findAnchor(area);
     try {
       const reply = await chrome.runtime.sendMessage({
         type: "read-page",
         voice: voiceSelect.value,
         rate: rateSelect.value,
+        ...cropFor(area),
       });
       if (!reply?.ok) throw new Error(reply?.error ?? "No reply from the extension.");
-      // Screenshot pixels per CSS pixel, including browser zoom.
-      return { data: reply.data, scale: reply.data.imageWidth / viewportWidth };
+      return { data: reply.data, area, foundAnchor };
     } finally {
       host.style.visibility = "";
     }
@@ -220,7 +258,7 @@
         if (mine !== generation) return;
       }
       setStatus("Reading page…");
-      const { data, scale } = await requestPage();
+      const { data, area, foundAnchor } = await requestPage();
       if (mine !== generation) return;
 
       const text = data.words.map((word) => word.text).join(" ");
@@ -235,10 +273,14 @@
         audio.unload();
         return;
       }
+      // Screenshot pixels per CSS pixel: display scale x browser zoom x pinch zoom.
+      const scale = data.imageWidth / area.width;
       words = data.words.map((word) => ({
-        x: word.x / scale, y: word.y / scale, w: word.w / scale, h: word.h / scale,
+        x: area.left + word.x / scale, y: area.top + word.y / scale,
+        w: word.w / scale, h: word.h / scale,
         start: word.start,
       }));
+      anchor = foundAnchor;
       audio.play(words[resumeAt]?.start ?? 0);
       setStatus("");
     } catch (error) {
@@ -277,6 +319,21 @@
     return low - 1;
   }
 
+  /** Offset from window coordinates at capture time to the overlay's own. */
+  function overlayOffset() {
+    // The overlay is not at 0,0 if the page transforms its root element.
+    const origin = host.getBoundingClientRect();
+    let x = -origin.left;
+    let y = -origin.top;
+    if (anchor?.element.isConnected) {
+      // Follow the page when it, or a container inside it, scrolls or moves.
+      const now = anchor.element.getBoundingClientRect();
+      x += now.left - anchor.left;
+      y += now.top - anchor.top;
+    }
+    return { x, y };
+  }
+
   function draw() {
     const time = audio.currentTime;
     current = wordAt(time);
@@ -293,8 +350,10 @@
     const progress = Math.min(1, (time - word.start) / GLIDE_SECONDS);
     const mix = (key) => from[key] + (word[key] - from[key]) * progress;
     const pad = 2;
+    const offset = overlayOffset();
     mark.style.display = "block";
-    mark.style.transform = `translate(${mix("x") - pad}px, ${mix("y") - pad}px)`;
+    mark.style.transform =
+      `translate(${mix("x") + offset.x - pad}px, ${mix("y") + offset.y - pad}px)`;
     mark.style.width = `${mix("w") + 2 * pad}px`;
     mark.style.height = `${mix("h") + 2 * pad}px`;
   }
@@ -339,6 +398,9 @@
   // Manual page turns and resizes make the boxes wrong. isTrusted excludes our
   // own synthetic page turn.
   window.addEventListener("resize", unload);
+  window.addEventListener("scroll", () => {
+    if (words.length && audio.paused && !audio.ended) draw();
+  }, { capture: true, passive: true });
   window.addEventListener("keydown", (event) => {
     if (event.isTrusted && PAGE_KEYS.includes(event.key) && event.target !== host) unload();
   }, true);

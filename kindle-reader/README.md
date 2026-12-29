@@ -51,16 +51,21 @@ Load the extension: open `chrome://extensions`, turn on **Developer mode**, clic
 The voice also selects the OCR language, so choose one that matches the book.
 Changing the voice or rate during playback continues from the current word.
 
+The server keeps the last 64 pages in memory, for text recognition and for each
+voice and rate. Reading a page again with the same settings is almost immediate; a
+new voice or rate still has to be synthesized once. Restarting the server clears
+the cache.
+
 ## API
 
-`GET /health` returns the server and OCR status.
+`GET /health` returns the server and OCR status, and cache hits and misses.
 
 `POST /read-page`
 
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `image_base64` | required | Screenshot, with or without a `data:` prefix |
-| `crop_top`, `crop_bottom` | `0.08` | Fraction of the height to ignore |
+| `crop_top`, `crop_bottom` | `0.08` | Fraction of the height to ignore; the extension sends its own values |
 | `voice` | `fr-FR-DeniseNeural` | edge-tts voice |
 | `rate` | `+0%` | edge-tts rate |
 
@@ -72,6 +77,15 @@ the page, `502` speech failed, `503` OCR unavailable.
 
 To use another OCR engine, implement `OCRProvider` in `server/main.py` and assign
 it to `ocr`.
+
+## Tests
+
+```bash
+cd kindle-reader/server
+python -m unittest -v
+```
+
+The tests need the packages from `requirements.txt`, but not Tesseract or a network.
 
 ## Limits
 

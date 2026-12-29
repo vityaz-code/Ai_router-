@@ -3,10 +3,14 @@
 import asyncio
 import base64
 import binascii
+import hashlib
 import io
 import os
+import re
+import unicodedata
+from collections import OrderedDict
 from dataclasses import asdict, dataclass
-from typing import Protocol
+from typing import Any, Hashable, Protocol
 
 import edge_tts
 import pytesseract
@@ -20,6 +24,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 
 TICKS_PER_SECOND = 10_000_000  # edge-tts reports time in 100 ns units
+MAX_SKIP = 40  # letters of text that alignment may skip to match the next event
+CACHED_PAGES = 64  # per cache; a page of speech is typically under 1 MB
 
 
 # ---------------------------------------------------------------- OCR
@@ -143,10 +149,18 @@ async def synthesize(text: str, voice: str, rate: str) -> tuple[bytes, list[Boun
 # ---------------------------------------------------------------- alignment
 
 
+# A French elision that OCR separated from its word: "l'" "hiver".
+ELISION = re.compile(
+    r"\W*(?:[cdjlmnst]|(?:jus|lors|puis|quoi)?qu)['’ʼ]", re.IGNORECASE
+)
+LIGATURES = str.maketrans({"œ": "oe", "æ": "ae"})
+
+
 def build_text(words: list[WordBox]) -> tuple[str, list[tuple[int, int]]]:
     """Join words for speech and return each word's character span in the text.
 
     A word split across lines ("exem-" / "ple") is joined, so it is spoken whole.
+    So is an elision that OCR separated from its word.
     """
     text = ""
     spans = []
@@ -158,20 +172,59 @@ def build_text(words: list[WordBox]) -> tuple[str, list[tuple[int, int]]]:
             and len(token) > 1
             and token[-1] in "-‐\u00ad"
             and token[-2].isalpha()
+            and "-" not in token[:-1]  # "a-t-" / "il" keeps its hyphen
             and following.text[0].islower()
             and following.x < word.x  # the next word starts a new line
         )
         if split:
             token = token[:-1]
+        attached = split or (
+            following is not None
+            and (token[-1] == "-" and "-" in token[:-1] or ELISION.fullmatch(token))
+            and following.text[0].isalpha()
+        )
         spans.append((len(text), len(text) + len(token)))
-        text += token if split else token + " "
+        text += token if attached else token + " "
     return text.rstrip(), spans
 
 
-def _fold(text: str) -> str:
-    """Normalize for matching without changing the length."""
-    text = text.replace("’", "'").replace("\u00a0", " ")
-    return "".join(c.lower() if len(c.lower()) == 1 else c for c in text)
+def _fold(text: str) -> tuple[str, list[int], set[int]]:
+    """Reduce text to what OCR and the voice agree on: plain lowercase letters
+    and digits. Case, accents, ligatures, apostrophes, hyphens and spaces go.
+
+    Returns the folded text, the index in `text` of each folded character, and
+    the folded positions where a word starts or ends.
+    """
+    folded = ""
+    origin: list[int] = []
+    edges = {0}
+    for i, char in enumerate(text):
+        plain = unicodedata.normalize("NFKD", char).casefold().translate(LIGATURES)
+        # The apostrophe "ʼ" is a modifier letter (Lm), so isalnum() accepts it.
+        letters = "".join(
+            c for c in plain if c.isalnum() and unicodedata.category(c) != "Lm"
+        )
+        if letters:
+            folded += letters
+            origin += [i] * len(letters)
+        elif unicodedata.category(char) not in ("Mn", "Cf"):
+            edges.add(len(folded))  # a separator, not an accent or soft hyphen
+    edges.add(len(folded))
+    return folded, origin, edges
+
+
+def _find(haystack: str, needle: str, edges: set[int], cursor: int) -> int:
+    """Find the next whole-word match at or after `cursor`, or return -1.
+
+    `cursor` itself counts as a word start, for voices that split a word.
+    """
+    limit = cursor + len(needle) + MAX_SKIP
+    begin = haystack.find(needle, cursor, limit)
+    while begin >= 0:
+        if (begin == cursor or begin in edges) and begin + len(needle) in edges:
+            return begin
+        begin = haystack.find(needle, begin + 1, limit)
+    return cursor if haystack.startswith(needle, cursor) else -1
 
 
 def align(
@@ -180,28 +233,26 @@ def align(
     """Return a (start, end) time in seconds for every span.
 
     Matching is by character position, so it also works when the voice splits a
-    word ("l'homme") or reads several as one ("10 000").
+    word ("l'" + "homme") or reads several as one ("10 000").
     """
-    max_skip = 80  # an unmatched event must not jump far ahead in the text
-    haystack = _fold(text)
+    haystack, origin, edges = _fold(text)
     times: list[tuple[float, float] | None] = [None] * len(spans)
     cursor = 0
     first = 0
     for event in boundaries:
-        needle = _fold(event.text).strip()
-        if not needle:
+        needle = _fold(event.text)[0]
+        found = _find(haystack, needle, edges, cursor) if needle else -1
+        if found < 0:
             continue
-        begin = haystack.find(needle, cursor, cursor + len(needle) + max_skip)
-        if begin < 0:
-            continue
-        stop = cursor = begin + len(needle)
+        cursor = found + len(needle)
+        begin, stop = origin[found], origin[cursor - 1] + 1
         while first < len(spans) and spans[first][1] <= begin:
             first += 1
-        per_char = (event.end - event.start) / len(needle)
+        per_char = (event.end - event.start) / (stop - begin)
         for i in range(first, len(spans)):
-            low, high = max(spans[i][0], begin), min(spans[i][1], stop)
             if spans[i][0] >= stop:
                 break
+            low, high = max(spans[i][0], begin), min(spans[i][1], stop)
             if low >= high:
                 continue
             start = event.start + (low - begin) * per_char
@@ -232,6 +283,49 @@ def _fill_gaps(
             result[k] = (left + (k - i) * step, left + (k - i + 1) * step)
         i = j
     return result
+
+
+# ---------------------------------------------------------------- cache
+
+
+class LRUCache:
+    """Keeps the `size` most recently used values. For use on the event loop only."""
+
+    def __init__(self, size: int):
+        self.size = size
+        self.hits = 0
+        self.misses = 0
+        self._items: OrderedDict[Hashable, Any] = OrderedDict()
+
+    def get(self, key: Hashable) -> Any | None:
+        if key not in self._items:
+            self.misses += 1
+            return None
+        self.hits += 1
+        self._items.move_to_end(key)
+        return self._items[key]
+
+    def put(self, key: Hashable, value: Any) -> None:
+        self._items[key] = value
+        self._items.move_to_end(key)
+        if len(self._items) > self.size:
+            self._items.popitem(last=False)
+
+    def stats(self) -> dict:
+        return {
+            "entries": len(self._items), "max_entries": self.size,
+            "hits": self.hits, "misses": self.misses,
+        }
+
+
+# Two steps, so a new voice or rate reuses the OCR result, and a cosmetic change
+# in the screenshot (a hovered button) still finds the speech for the same text.
+ocr_cache = LRUCache(CACHED_PAGES)  # (page image hash, language) -> list[WordBox]
+speech_cache = LRUCache(CACHED_PAGES)  # (page text hash, voice, rate) -> audio, events
+
+
+def image_hash(image: Image.Image) -> str:
+    return hashlib.sha256(repr(image.size).encode() + image.tobytes()).hexdigest()
 
 
 # ---------------------------------------------------------------- API
@@ -289,7 +383,11 @@ def decode_image(encoded: str) -> Image.Image:
 
 @app.get("/health")
 async def health() -> dict:
-    return {"status": "ok", "ocr": await ocr.status()}
+    return {
+        "status": "ok",
+        "ocr": await ocr.status(),
+        "cache": {"ocr": ocr_cache.stats(), "speech": speech_cache.stats()},
+    }
 
 
 @app.post("/read-page")
@@ -301,20 +399,31 @@ async def read_page(request: ReadPageRequest) -> ReadPageResponse:
         raise HTTPException(400, "Nothing is left of the image after cropping.")
     page = image.crop((0, top, image.width, bottom))
 
-    try:
-        words = await ocr.recognize(page, request.voice.split("-")[0])
-    except OCRError as error:
-        raise HTTPException(503, str(error)) from error
+    language = request.voice.split("-")[0]
+    page_key = (await asyncio.to_thread(image_hash, page), language)
+    words = ocr_cache.get(page_key)
+    if words is None:
+        try:
+            words = await ocr.recognize(page, language)
+        except OCRError as error:
+            raise HTTPException(503, str(error)) from error
+        ocr_cache.put(page_key, words)
     if not any(c.isalnum() for word in words for c in word.text):
         raise HTTPException(422, "No text found on this page.")
 
     text, spans = build_text(words)
-    try:
-        audio, boundaries = await synthesize(text, request.voice, request.rate)
-    except Exception as error:  # edge-tts leaks aiohttp, SSL and its own errors
-        raise HTTPException(502, f"Speech synthesis failed: {error}") from error
-    if not audio or not boundaries:
-        raise HTTPException(502, "Speech service returned no audio or word timings.")
+    text_hash = hashlib.sha256(text.encode()).hexdigest()
+    speech_key = (text_hash, request.voice, request.rate)
+    speech = speech_cache.get(speech_key)
+    if speech is None:
+        try:
+            speech = await synthesize(text, request.voice, request.rate)
+        except Exception as error:  # edge-tts leaks aiohttp, SSL and its own errors
+            raise HTTPException(502, f"Speech synthesis failed: {error}") from error
+        if not all(speech):
+            raise HTTPException(502, "Speech service returned no audio or word timings.")
+        speech_cache.put(speech_key, speech)
+    audio, boundaries = speech
 
     timed = []
     for word, (start, end) in zip(words, align(text, spans, boundaries)):
