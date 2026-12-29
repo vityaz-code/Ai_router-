@@ -6,6 +6,7 @@
     return;
   }
 
+  const logic = globalThis.pageReaderLogic;
   const HOST_ID = "page-reader-host";
   const VOICES = {
     "fr-FR-DeniseNeural": "FR · Denise",
@@ -22,10 +23,10 @@
   const NEXT_PAGE_SELECTOR = "#kr-chevron-right, .kr-chevron-container-right";
   const CHEVRON_SELECTOR = "[id^='kr-chevron'], [class*='kr-chevron']";
   const PAGE_KEYS = ["ArrowLeft", "ArrowRight", "PageUp", "PageDown"];
-  // Kindle's toolbar and footer, as fractions of the window height.
-  const CROP_TOP = 0.08;
-  const CROP_BOTTOM = 0.08;
-  const PAGE_TURN_MS = 1200;
+  const SETTLE_POLL_MS = 100;
+  // A page can load slowly after the turn: look again before giving up.
+  const TURN_ATTEMPTS = 4;
+  const TURN_RETRY_MS = 1000;
   const GLIDE_SECONDS = 0.09;
 
   // ------------------------------------------------------------ interface
@@ -56,15 +57,31 @@
       button { min-width: 34px; }
       button:disabled, select:disabled { opacity: .5; cursor: default; }
       :focus-visible { outline: 2px solid #ffc400; }
+      label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+      input { margin: 0; accent-color: #ffc400; }
+      input[type=number] {
+        width: 44px; height: 30px; box-sizing: border-box; padding: 0 4px;
+        font: inherit; color: inherit; background: #343a41; border: 0; border-radius: 7px;
+      }
+      #margins { display: flex; gap: 6px; }
+      #margins[hidden] { display: none; }
       #status { max-width: 260px; }
       #status:empty { display: none; }
     </style>
     <div id="mark"></div>
     <div id="player">
-      <button id="play" aria-label="Play">▶</button>
-      <button id="next" aria-label="Next page">⏭</button>
+      <button id="play" aria-label="Play" title="Alt+P">▶</button>
+      <button id="next" aria-label="Next page" title="Alt+N">⏭</button>
       <select id="voice" aria-label="Voice"></select>
       <select id="rate" aria-label="Rate"></select>
+      <label title="Turn the page and keep reading"><input id="auto" type="checkbox">Auto</label>
+      <button id="settings" aria-label="Margins" aria-expanded="false">⚙</button>
+      <span id="margins" hidden>
+        <label title="Toolbar height to ignore, % of the window">Top
+          <input id="cropTop" type="number" min="0" max="40" step="1"></label>
+        <label title="Footer height to ignore, % of the window">Bottom
+          <input id="cropBottom" type="number" min="0" max="40" step="1"></label>
+      </span>
       <span id="status" role="status"></span>
     </div>`;
 
@@ -75,9 +92,10 @@
   const nextButton = $("next");
   const voiceSelect = $("voice");
   const rateSelect = $("rate");
+  const autoBox = $("auto");
+  const cropInputs = { cropTop: $("cropTop"), cropBottom: $("cropBottom") };
   for (const [value, label] of Object.entries(VOICES)) voiceSelect.add(new Option(label, value));
   for (const [value, label] of Object.entries(RATES)) rateSelect.add(new Option(label, value));
-  rateSelect.value = "+0%";
 
   // Keep Kindle from reacting to clicks and keys meant for the player.
   for (const type of [
@@ -110,10 +128,14 @@
       return Math.min(this.#buffer.duration, Math.max(this.#position, heard - this.#startedAt));
     }
 
-    async load(bytes) {
-      this.unload();
+    decode(bytes) {
       this.#context ??= new AudioContext();
-      this.#buffer = await this.#context.decodeAudioData(bytes.buffer);
+      return this.#context.decodeAudioData(bytes.buffer);
+    }
+
+    load(buffer) {
+      this.unload();
+      this.#buffer = buffer;
     }
 
     unload() {
@@ -155,12 +177,13 @@
   // ------------------------------------------------------------ state
 
   const audio = new PagePlayer();
+  let settings = logic.DEFAULTS;
   let words = []; // boxes in CSS pixels of the window, sorted by start time
   let anchor = null; // page element the boxes move with, and where it was
   let pageText = ""; // text of the last page read, to notice a failed page turn
   let current = -1;
   let frame = 0;
-  let busy = false;
+  let busy = false; // turning or reading in a page
   let generation = 0; // bumped to discard results that are no longer wanted
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -169,17 +192,20 @@
 
   function setBusy(value) {
     busy = value;
-    for (const control of [playButton, nextButton, voiceSelect, rateSelect]) {
-      control.disabled = value;
-    }
+    for (const control of [nextButton, voiceSelect, rateSelect]) control.disabled = value;
+    showPlayButton();
   }
 
-  function showPlaying(playing) {
-    playButton.textContent = playing ? "⏸" : "▶";
-    playButton.setAttribute("aria-label", playing ? "Pause" : "Play");
+  function showPlayButton() {
+    const [icon, label] = busy ? ["⏹", "Stop"] : audio.paused ? ["▶", "Play"] : ["⏸", "Pause"];
+    playButton.textContent = icon;
+    playButton.setAttribute("aria-label", label);
   }
 
-  /** Forget the loaded page: its audio and boxes no longer match the screen. */
+  /**
+   * Stop, and forget the loaded page and any page being loaded. Also ends
+   * auto-advance, which only continues from a page that played to its end.
+   */
   function unload() {
     generation++;
     audio.unload();
@@ -187,6 +213,9 @@
     anchor = null;
     current = -1;
     mark.style.display = "none";
+    host.style.visibility = "";
+    setStatus("");
+    setBusy(false);
   }
 
   // ------------------------------------------------------------ loading
@@ -204,16 +233,6 @@
     };
   }
 
-  /** Crop fractions of the screenshot that remove only the toolbar and footer. */
-  function cropFor(area) {
-    const fraction = (pixels) => Math.min(0.9, Math.max(0, pixels / area.height));
-    const footer = window.innerHeight * (1 - CROP_BOTTOM);
-    return {
-      crop_top: fraction(window.innerHeight * CROP_TOP - area.top),
-      crop_bottom: fraction(area.top + area.height - footer),
-    };
-  }
-
   function findAnchor(area) {
     const element = document.elementFromPoint(
       area.left + area.width / 2, area.top + area.height / 2,
@@ -223,24 +242,31 @@
     return { element, left, top };
   }
 
-  async function requestPage() {
+  /** Returns null if `mine` was cancelled before the screenshot. */
+  async function requestPage(mine) {
     // Keep the player and the highlight out of the screenshot.
     host.style.visibility = "hidden";
     await nextFrame();
     await nextFrame();
+    if (mine !== generation) return null;
     const area = visibleArea();
     const foundAnchor = findAnchor(area);
     try {
       const reply = await chrome.runtime.sendMessage({
         type: "read-page",
-        voice: voiceSelect.value,
-        rate: rateSelect.value,
-        ...cropFor(area),
+        id: mine,
+        voice: settings.voice,
+        rate: settings.rate,
+        ...logic.cropFor(area, window.innerHeight, settings),
       });
-      if (!reply?.ok) throw new Error(reply?.error ?? "No reply from the extension.");
+      if (!reply?.ok) {
+        const error = new Error(reply?.error ?? "No reply from the extension.");
+        error.reason = reply?.reason;
+        throw error;
+      }
       return { data: reply.data, area, foundAnchor };
     } finally {
-      host.style.visibility = "";
+      if (mine === generation) host.style.visibility = "";
     }
   }
 
@@ -248,31 +274,24 @@
   async function readPage({ turnFirst = false, resumeAt = 0 } = {}) {
     if (busy) return;
     unload();
-    const mine = generation;
+    const mine = generation; // unload() changes it, which cancels this call
     setBusy(true);
     try {
       if (turnFirst) {
         setStatus("Turning page…");
-        turnPage();
-        await sleep(PAGE_TURN_MS);
+        await turnPage(mine);
         if (mine !== generation) return;
       }
       setStatus("Reading page…");
-      const { data, area, foundAnchor } = await requestPage();
+      const page = turnFirst ? await requestNewPage(mine) : await requestPage(mine);
       if (mine !== generation) return;
 
-      const text = data.words.map((word) => word.text).join(" ");
-      if (turnFirst && text === pageText) {
-        setStatus("The page did not turn. Turn it yourself, then press Play.");
-        return;
-      }
-      pageText = text;
+      const { data, area, foundAnchor } = page;
       const bytes = Uint8Array.from(atob(data.audio_base64), (c) => c.charCodeAt(0));
-      await audio.load(bytes);
-      if (mine !== generation) {
-        audio.unload();
-        return;
-      }
+      const buffer = await audio.decode(bytes);
+      if (mine !== generation) return;
+
+      pageText = textOf(data);
       // Screenshot pixels per CSS pixel: display scale x browser zoom x pinch zoom.
       const scale = data.imageWidth / area.width;
       words = data.words.map((word) => ({
@@ -281,18 +300,81 @@
         start: word.start,
       }));
       anchor = foundAnchor;
+      audio.load(buffer);
       audio.play(words[resumeAt]?.start ?? 0);
       setStatus("");
     } catch (error) {
       if (mine === generation) setStatus(error.message);
     } finally {
-      setBusy(false);
-      if (mine !== generation) setStatus("");
+      if (mine === generation) setBusy(false);
     }
   }
 
-  function turnPage() {
-    const button = document.querySelector(NEXT_PAGE_SELECTOR);
+  const textOf = (data) => data.words.map((word) => word.text).join(" ");
+
+  /** Read the page after a turn. Fails if it still shows the previous text. */
+  async function requestNewPage(mine) {
+    let attempt = 1;
+    while (true) {
+      try {
+        const page = await requestPage(mine);
+        if (mine !== generation || textOf(page.data) !== pageText) return page;
+        if (attempt === TURN_ATTEMPTS) {
+          throw new Error("The page did not turn. Turn it yourself, then press Play.");
+        }
+      } catch (error) {
+        // Another tab is in front: wait for this one, for as long as it takes.
+        if (error.reason === "tab-hidden") attempt--;
+        // No text can mean that the new page is not drawn yet.
+        else if (error.reason !== "no-text" || attempt === TURN_ATTEMPTS) throw error;
+      }
+      attempt++;
+      await sleep(TURN_RETRY_MS);
+      if (mine !== generation) return null;
+    }
+  }
+
+  /** Turn the page and wait until it has stopped changing. */
+  async function turnPage(mine) {
+    let changedAt = null;
+    const observer = new MutationObserver((records) => {
+      if (records.some((record) => record.target !== host)) changedAt = performance.now();
+    });
+    observer.observe(document.documentElement, {
+      subtree: true, childList: true, attributes: true, characterData: true,
+    });
+    try {
+      const turnedAt = performance.now();
+      pressNextPage();
+      let settled = false;
+      while (!settled && mine === generation) {
+        await sleep(SETTLE_POLL_MS);
+        const now = performance.now();
+        settled = logic.isSettled({
+          elapsed: now - turnedAt,
+          sinceChange: changedAt === null ? null : now - changedAt,
+          imagesLoaded: visibleImagesLoaded(),
+        });
+      }
+    } finally {
+      observer.disconnect();
+    }
+  }
+
+  function visibleImagesLoaded() {
+    return [...document.images].every((image) => {
+      if (image.complete) return true;
+      const { top, bottom } = image.getBoundingClientRect();
+      return bottom <= 0 || top >= window.innerHeight; // lazy images may never load
+    });
+  }
+
+  const isInMargins = (element) =>
+    logic.isInMargins(element.getBoundingClientRect(), window.innerHeight, settings);
+
+  function pressNextPage() {
+    const button = [...document.querySelectorAll(NEXT_PAGE_SELECTOR)]
+      .find((element) => !isInMargins(element));
     if (button) {
       button.click();
       return;
@@ -306,18 +388,6 @@
   }
 
   // ------------------------------------------------------------ highlight
-
-  /** Index of the last word that has started at `time`, or -1. */
-  function wordAt(time) {
-    let low = 0;
-    let high = words.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (words[middle].start <= time) low = middle + 1;
-      else high = middle;
-    }
-    return low - 1;
-  }
 
   /** Offset from window coordinates at capture time to the overlay's own. */
   function overlayOffset() {
@@ -336,7 +406,7 @@
 
   function draw() {
     const time = audio.currentTime;
-    current = wordAt(time);
+    current = logic.wordAt(words, time);
     const word = words[current];
     if (!word) {
       mark.style.display = "none";
@@ -366,34 +436,72 @@
   // ------------------------------------------------------------ events
 
   audio.addEventListener("play", () => {
-    showPlaying(true);
+    showPlayButton();
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(tick);
   });
   audio.addEventListener("pause", () => {
-    showPlaying(false);
+    showPlayButton();
     cancelAnimationFrame(frame);
   });
+  // Fires only when the page played to its end, not on pause or stop.
   audio.addEventListener("ended", () => {
     mark.style.display = "none";
+    if (settings.autoTurn) actions.next();
   });
 
-  playButton.addEventListener("click", () => {
-    if (!audio.paused) audio.pause();
-    else if (words.length && !audio.ended) audio.play();
-    else readPage();
-  });
-  nextButton.addEventListener("click", () => readPage({ turnFirst: true }));
+  const actions = {
+    play() {
+      if (busy) unload();
+      else if (!audio.paused) audio.pause();
+      else if (words.length && !audio.ended) audio.play();
+      else readPage();
+    },
+    next() { readPage({ turnFirst: true }); },
+    stop() { unload(); },
+  };
+  playButton.addEventListener("click", actions.play);
+  nextButton.addEventListener("click", actions.next);
 
-  function settingChanged() {
-    chrome.storage.local.set({ voice: voiceSelect.value, rate: rateSelect.value });
+  function save(changes) {
+    settings = { ...settings, ...changes };
+    chrome.storage.local.set(changes);
+  }
+
+  function voiceChanged() {
+    save({ voice: voiceSelect.value, rate: rateSelect.value });
     if (!words.length || audio.ended) return;
     // Playing: continue from the same word. Paused: the next Play reads the page anew.
     if (audio.paused) unload();
     else readPage({ resumeAt: current });
   }
-  voiceSelect.addEventListener("change", settingChanged);
-  rateSelect.addEventListener("change", settingChanged);
+  voiceSelect.addEventListener("change", voiceChanged);
+  rateSelect.addEventListener("change", voiceChanged);
+  autoBox.addEventListener("change", () => save({ autoTurn: autoBox.checked }));
+
+  $("settings").addEventListener("click", () => {
+    const margins = $("margins");
+    margins.hidden = !margins.hidden;
+    $("settings").setAttribute("aria-expanded", String(!margins.hidden));
+  });
+  for (const [key, input] of Object.entries(cropInputs)) {
+    input.addEventListener("change", () => {
+      if (input.value !== "" && input.validity.valid) {
+        save({ [key]: input.valueAsNumber / 100 });
+        unload(); // the next Play reads the page with the new margins
+      }
+      showSettings();
+    });
+  }
+
+  function showSettings() {
+    voiceSelect.value = settings.voice;
+    rateSelect.value = settings.rate;
+    autoBox.checked = settings.autoTurn;
+    for (const [key, input] of Object.entries(cropInputs)) {
+      input.value = Math.round(settings[key] * 100);
+    }
+  }
 
   // Manual page turns and resizes make the boxes wrong. isTrusted excludes our
   // own synthetic page turn.
@@ -402,19 +510,32 @@
     if (words.length && audio.paused && !audio.ended) draw();
   }, { capture: true, passive: true });
   window.addEventListener("keydown", (event) => {
-    if (event.isTrusted && PAGE_KEYS.includes(event.key) && event.target !== host) unload();
+    if (!event.isTrusted || host.style.display === "none") return;
+    // Outside the closed shadow root, events from the player only show its host.
+    const source = event.target === host ? root.activeElement : event.composedPath()[0];
+    if (logic.isTextField(source)) return;
+    const action = logic.shortcutFor(event);
+    if (action) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) actions[action]();
+    } else if (PAGE_KEYS.includes(event.key) && event.target !== host) {
+      unload();
+    }
   }, true);
   window.addEventListener("click", (event) => {
-    if (event.isTrusted && event.target.closest?.(CHEVRON_SELECTOR)) unload();
+    const chevron = event.isTrusted && event.target.closest?.(CHEVRON_SELECTOR);
+    if (chevron && !isInMargins(chevron)) unload();
   }, true);
 
   chrome.runtime.onMessage.addListener((message) => {
-    if (message.type === "captured") host.style.visibility = "";
+    if (message.type === "captured" && message.id === generation) host.style.visibility = "";
   });
 
-  chrome.storage.local.get(["voice", "rate"]).then(({ voice, rate }) => {
-    if (voice in VOICES) voiceSelect.value = voice;
-    if (rate in RATES) rateSelect.value = rate;
+  showSettings();
+  chrome.storage.local.get(Object.keys(logic.DEFAULTS)).then((stored) => {
+    settings = logic.parseSettings(stored, VOICES, RATES);
+    showSettings();
   });
 
   window.__pageReader = {

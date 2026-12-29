@@ -46,7 +46,23 @@ Load the extension: open `chrome://extensions`, turn on **Developer mode**, clic
 1. Open a book on `https://lesen.amazon.de`.
 2. Click the extension's toolbar icon. This shows the player and lets the
    extension take screenshots of this tab. Another click hides the player.
-3. Press ▶. ⏭ turns the page and reads the next one.
+3. Press ▶.
+
+| Control | Shortcut | Action |
+| --- | --- | --- |
+| ▶ / ⏸ | `Alt+P` | Play or pause. While a page is loading it shows ⏹ and cancels |
+| ⏭ | `Alt+N` | Turn the page and read the next one |
+| | `Alt+S` | Stop and clear the highlight |
+| Voice, rate | | Apply at once while playing, from the current word |
+| Auto | | At the end of a page, turn it and keep reading. Off by default |
+| ⚙ | | Height of Kindle's toolbar and footer to ignore, 0–40% of the window |
+
+On a Mac, `Alt` is `Option`. Shortcuts use the key's position on a US keyboard, work
+only while the player is visible, and are ignored while you type in a text field.
+All settings are saved in Chrome and restored the next time.
+
+Auto stops when you pause, stop, turn the page yourself or resize the window, and
+when a page cannot be read. The player then shows the reason, if there is one.
 
 The voice also selects the OCR language, so choose one that matches the book.
 Changing the voice or rate during playback continues from the current word.
@@ -83,14 +99,25 @@ it to `ocr`.
 ```bash
 cd kindle-reader/server
 python -m unittest -v
+
+cd ..
+node --test tests/*.test.js      # Node 20+; nothing to install
 ```
 
-The tests need the packages from `requirements.txt`, but not Tesseract or a network.
+The Python tests need the packages from `requirements.txt`, but not Tesseract or a
+network.
 
 ## Limits
 
-- Playback stops at the end of the page; it does not continue automatically.
-- The book tab must be in front while a page is being read in.
+- Auto stops at a page without text, such as a full-page picture or a blank page.
+  Press ⏭ to skip it.
+- At the end of the book, or if Kindle ignores the page turn, Auto tries for a few
+  seconds and then reports that the page did not turn. The same happens if two
+  consecutive pages have exactly the same text.
+- There is a short pause between pages, because the next page is not prepared ahead.
+- The book tab must be in front while a page is being read in. If you switch tabs,
+  the current page plays to its end and Auto continues when you come back.
+- Shortcuts do not work while the focus is inside an embedded frame.
 - Arrow keys, Page Up/Down, Kindle's page arrows and window resizing stop playback.
   Other ways of turning the page (swiping, the table of contents) are not
   noticed: use ⏭, or change the voice or rate, to reload.

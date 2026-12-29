@@ -12,7 +12,7 @@ chrome.action.onClicked.addListener(async (tab) => {
   if (!isReader) return;
   await chrome.scripting.executeScript({
     target: { tabId: tab.id },
-    files: ["content.js"],
+    files: ["logic.js", "content.js"],
   });
 });
 
@@ -20,13 +20,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type !== "read-page" || !sender.tab) return;
   readPage(sender.tab.id, message)
     .then((data) => sendResponse({ ok: true, data }))
-    .catch((error) => sendResponse({ ok: false, error: error.message }));
+    .catch(({ message: error, reason }) => sendResponse({ ok: false, error, reason }));
   return true; // keep the channel open for the async response
 });
 
-async function readPage(tabId, { voice, rate, crop_top, crop_bottom }) {
+async function readPage(tabId, { id, voice, rate, crop_top, crop_bottom }) {
   const image = await capture(tabId);
-  await chrome.tabs.sendMessage(tabId, { type: "captured" });
+  await chrome.tabs.sendMessage(tabId, { type: "captured", id });
 
   let response;
   try {
@@ -48,10 +48,18 @@ async function readPage(tabId, { voice, rate, crop_top, crop_bottom }) {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
     const detail = body?.detail;
-    throw new Error(typeof detail === "string" ? detail : `Server error ${response.status}`);
+    throw failure(
+      typeof detail === "string" ? detail : `Server error ${response.status}`,
+      response.status === 422 ? "no-text" : undefined,
+    );
   }
   if (!body) throw new Error("The server sent an invalid response.");
   return { ...body, imageWidth: await imageWidth(image) };
+}
+
+/** An error with a `reason` that content.js can act on. */
+function failure(message, reason) {
+  return Object.assign(new Error(message), { reason });
 }
 
 async function imageWidth(dataUrl) {
@@ -65,7 +73,9 @@ async function capture(tabId) {
   for (let attempt = 1; ; attempt++) {
     // captureVisibleTab takes whichever tab is active, so make sure it is ours.
     const tab = await chrome.tabs.get(tabId);
-    if (!tab.active) throw new Error("Keep the book tab in front while a page loads.");
+    if (!tab.active) {
+      throw failure("Keep the book tab in front while a page loads.", "tab-hidden");
+    }
     try {
       return await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
     } catch (error) {
