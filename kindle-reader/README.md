@@ -51,10 +51,10 @@ Load the extension: open `chrome://extensions`, turn on **Developer mode**, clic
 The voice also selects the OCR language, so choose one that matches the book.
 Changing the voice or rate during playback continues from the current word.
 
-The server keeps the last 64 pages in memory, for text recognition and for each
-voice and rate. Reading a page again with the same settings is almost immediate; a
-new voice or rate still has to be synthesized once. Restarting the server clears
-the cache.
+The server keeps the last 64 recognized pages and the last 64 recordings in memory;
+each voice and rate of a page is a separate recording. Reading a page again with the
+same settings is almost immediate. A new voice or rate has to be synthesized once.
+Restarting the server clears the cache.
 
 ## API
 
