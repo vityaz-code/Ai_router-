@@ -1,9 +1,12 @@
 package dev.aihub.mobile.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,17 +46,25 @@ private const val BOSS = "boss"
 private val ACTIVITIES = listOf(STANDARD to "Шаг", FLAW_HUNT to "Найти ошибку", RAID to "Рейд", BOSS to "Контрольная")
 
 @Composable
-fun StudyTab(model: StudyModel, languages: LanguageModel, feed: FeedModel) {
+fun StudyTab(model: StudyModel, languages: LanguageModel, feed: FeedModel) = Box(Modifier.fillMaxSize()) {
+    StudyPage(model, languages, feed)
+    val place = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp).padding(bottom = LocalDock.current + 12.dp)
+    SkillNews(languages.news, place) { languages.news = null }
+}
+
+@Composable
+private fun StudyPage(model: StudyModel, languages: LanguageModel, feed: FeedModel) {
     var foreign by rememberSaveable { mutableStateOf(false) }
     (if (foreign) languages.diary else model.diary)?.let { diary ->
         DiaryPage(diary, if (foreign) languages else model, { if (foreign) languages.diary = null else model.diary = null })
         return
     }
     feed.language?.takeIf { foreign }?.let { id ->
-        FeedScreen(feed, languages.overview?.languages?.find { it.id == id }?.name ?: id) { item ->
+        FeedScreen(feed, languages.overview?.languages?.find { it.id == id }?.name ?: id) { reel ->
             feed.close()
             languages.choose(id)
-            languages.nextStep(item)
+            // Старый сервер о навыках не знает и поле reel отклонил бы.
+            languages.nextStep(reel.item, reel = reel.id.takeIf { reel.skillId != null })
         }
         return
     }

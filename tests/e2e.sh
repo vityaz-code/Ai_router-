@@ -168,6 +168,8 @@ mock '{"modes": {"gemini": "500"}, "answer": "<frames>\nbuild | Quiero agua | ag
 check "объяснение без Gemini: [UNVERIFIED]" '"status":"animation".*"verification":"\[UNVERIFIED\]"' \
   "$(study study languages/feed/animation -d '{"language":"es"}')"
 check "лента: объяснение есть, TikTok выключен" '"type":"animation_spec".*"tiktok":\{"status":"disabled"' "$(study study languages/feed/es)"
+check "у карточки есть навык" '"skill_id":"es\.[a-z_]+","target_tier":[1-5]' "$(study study languages/feed/es)"
+check "coding к навыкам: 403" 'HTTP/1.1 403' "$(study coding languages)"
 if [ "$BEFORE" = "$(dc exec -T router-study sh -c "$SCHOOL")" ]; then
   echo "ok    язык не изменил школьные данные"; else echo "FAIL  язык изменил школьные данные"; FAILED=1; fi
 check "расход языка учтён в под-лимите" '"quota":\{"limit":140000,"used":[1-9]' "$(study study languages)"

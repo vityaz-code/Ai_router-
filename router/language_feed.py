@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import skills
 import srs
 import telemetry
 import yaml
@@ -225,10 +226,13 @@ class Feed:
 
     # --- лента ---
 
-    async def show(self, code: str) -> dict[str, Any]:
-        """Моделей не вызывает и квоту не тратит."""
+    async def show(self, code: str, focus: str | None = None) -> dict[str, Any]:
+        """Моделей не вызывает и квоту не тратит. focus - навык, карточки которого идут первыми."""
+        following = self.target(code, focus)
         status = await self._refresh_videos(code)
         data, kinds = self._load(code), self.priorities(code)
+        if focus:
+            kinds = dict(sorted(kinds.items(), key=lambda entry: entry[0] != following))
         animations = [
             self._public(code, data["animations"][i]) | {"kind": kinds[i]}
             for i in kinds
@@ -239,7 +243,6 @@ class Feed:
         if self.search and found and remaining(found) > 0:
             dates = {k: found[k] for k in ("created_at", "expires_at")}
             videos = [self._public(code, video | dates) for video in found["items"]]
-        following = self.target(code, None)
         return {
             "language": code,
             "level": self.config.languages[code].cefr,
@@ -249,7 +252,17 @@ class Feed:
         }
 
     def _public(self, code: str, card: dict[str, Any]) -> dict[str, Any]:
-        return card | {"language": code, "ttl_seconds": remaining(card)}
+        """Навык есть только у объяснения: к какой конструкции относится видео, никто не проверял."""
+        shown = card | {"language": code, "ttl_seconds": remaining(card)}
+        if item := card.get("item"):
+            node = self.tutor.memory.item(self.tutor.memory.load(code), item)
+            skill = self.tutor.skill(code, item, node)
+            shown |= {
+                "skill_id": skill["id"],
+                "target_tier": skills.target_tier(skill),
+                "skill": skill,
+            }
+        return shown
 
     # --- видео ---
 
@@ -399,6 +412,10 @@ def feed_router(tutor: LanguageTutor, config: FeedConfig, search: VideoSearch | 
     @router.get("/v1/study/languages/feed/{language}")
     async def show(language: Code):
         return await feed.show(language)
+
+    @router.get("/v1/study/languages/feed/{language}/{item}")
+    async def practice(language: Code, item: str):
+        return await feed.show(language, item)
 
     @router.post("/internal/study/languages/feed/animation/reserve")
     async def reserve_for_burst(body: AnimationRequest, x_quota_ceiling: Annotated[int, Header()]):

@@ -55,7 +55,7 @@ async def overview(hub, code):
 # --- изоляция ---
 
 
-@pytest.mark.parametrize("module", ["languages", "language_feed", "video_search"])
+@pytest.mark.parametrize("module", ["languages", "language_feed", "skills", "video_search"])
 def test_module_does_not_know_the_school(module):
     tree = ast.parse((ROOT / "router" / f"{module}.py").read_text())
     names = {

@@ -50,7 +50,7 @@ import org.robolectric.Shadows.shadowOf
 class FeedTest {
     private val app get() = ApplicationProvider.getApplicationContext<TestApp>()
     private val gateway = FakeGateway()
-    private val practiced = mutableListOf<String>()
+    private val practiced = mutableListOf<String?>()
 
     @get:Rule
     val screen = createAndroidComposeRule<ComponentActivity>()
@@ -65,11 +65,13 @@ class FeedTest {
     @After
     fun stop() = gateway.server.close()
 
-    private fun show(effects: Effects, language: String = "es") {
-        app.feed.open(language)
-        screen.setContent { HubTheme(effects) { Surface { FeedScreen(app.feed, "Español") { practiced += it } } } }
-        screen.waitUntil(10_000) { app.feed.busy == null && app.feed.feed != null || app.feed.error != null }
-        screen.waitForIdle()
+    private fun show(effects: Effects, language: String = "es", skill: String? = null) {
+        app.feed.open(language, skill)
+        screen.setContent { HubTheme(effects) { Surface { FeedScreen(app.feed, "Español") { practiced += it.item } } } }
+        screen.waitUntil(10_000) {
+            screen.waitForIdle() // ответ приходит через главный поток, а сам он в Robolectric не крутится
+            app.feed.busy == null && app.feed.feed != null || app.feed.error != null
+        }
     }
 
     private fun page(index: Int) = screen.onNode(hasScrollToIndexAction()).performScrollToIndex(index)
@@ -165,6 +167,27 @@ class FeedTest {
         click("Открыть в TikTok")
         assertEquals("https://www.tiktok.com/@prof.ana/video/738", shadowOf(app).nextStartedActivity.dataString)
         assertEquals(listOf("/v1/study/languages/feed/es"), requests().map { it.target })
+    }
+
+    @Test
+    fun `explainer shows its skill, video has none`() {
+        show(LIVELY)
+        screen.onAllNodesWithText("Навык: ступень 1 из 5").onFirst().assertIsDisplayed()
+        screen.onAllNodesWithText("14 из 20 XP до ступени 2 · пора повторить").onFirst().assertIsDisplayed()
+        shot("feed-skill")
+        page(2)
+        wait("TikTok · @prof.ana")
+        assertNull(app.feed.items.last().skillId)
+    }
+
+    @Test
+    fun `skill without an explainer is offered first`() {
+        gateway.replies["GET /v1/study/languages/feed/es/hay"] = gateway.replies.getValue("GET /v1/study/languages/feed/es")
+        show(LIVELY, skill = "hay")
+        screen.onNodeWithText("Для этого навыка объяснения ещё нет").assertIsDisplayed()
+        page(1)
+        wait("Quiero: чего я хочу")
+        assertEquals("/v1/study/languages/feed/es/hay", requests().single().target)
     }
 
     @Test

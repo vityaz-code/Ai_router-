@@ -318,7 +318,7 @@ def test_study_api_is_closed_to_other_departments(make_stack):
     assert stack.client.get("/v1/study/subjects", headers=headers).status_code == 200
     for path in ("..%2f..%2finternal%2fquota", "%2e%2e/%2e%2e/internal/quota", "diaries/..%2fx/y",
         "tree/..%2fx", "languages/diaries/de/x", "languages/diaries/es/..%2f..%2fmaths",
-        "languages/step/reserve", "languages/feed/de", "languages/feed/animation/reserve",
+        "languages/step/reserve", "languages/feed/de", "languages/feed/es/..%2fx", "languages/feed/de/querer", "languages/feed/animation/reserve",
         "languages/feed"):  # fmt: skip
         assert stack.client.get(f"/v1/study/{path}", headers=headers).status_code == 404, path
 
@@ -374,6 +374,12 @@ def test_languages_and_boss_through_gateway(make_stack, mock, burst):
     feed = stack.client.get("/v1/study/languages/feed/es", headers=headers).json()
     assert [item["id"] for item in feed["items"]] == [card["id"]]
     assert feed["tiktok"] == {"status": "disabled"}
+    focused = stack.client.get(f"/v1/study/languages/feed/es/{card['item']}", headers=headers)
+    assert focused.json()["items"][0]["skill_id"] == card["skill_id"]
+    for other in ("coding", "daily"):  # навыки видит только study
+        for path in ("languages", f"languages/feed/es/{card['item']}"):
+            denied = stack.client.get(f"/v1/study/{path}", headers=stack.headers(other))
+            assert denied.status_code == 403
 
     for concept in ("calcul_litteral", "probabilites"):
         mock.set(answer=step)

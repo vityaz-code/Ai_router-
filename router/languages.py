@@ -13,6 +13,7 @@ from pathlib import Path
 from statistics import fmean
 from typing import Annotated, Any, Literal
 
+import skills
 import srs
 import telemetry
 import yaml
@@ -181,6 +182,15 @@ class Memory:
 
 def level(node: dict[str, Any]) -> float:
     return min(node["dimensions"].get(name, 0.0) for name in DIMENSIONS)
+
+
+def skill_of(node: dict[str, Any]) -> dict[str, Any]:
+    """Ответы до появления навыков засчитываются без XP: их форматы и сроки уже не узнать."""
+    if "skill" in node:
+        return node["skill"]
+    reps = node["srs"]["reps"] if node["srs"] else 0
+    known = bool(reps) and level(node) >= KNOWN
+    return skills.new_skill() | {"unlocked": known, "evidence": reps}
 
 
 def add_card(
@@ -422,7 +432,12 @@ class LanguageTutor:
         return provider, text.removesuffix(suffix) if suffix else text, answer
 
     async def step(
-        self, code: str, target: Target, format: str | None, reservation: Reservation
+        self,
+        code: str,
+        target: Target,
+        format: str | None,
+        reservation: Reservation,
+        reel: str | None = None,
     ) -> dict[str, Any]:
         item_id, pack = target.item, self.packs[code]
         with Exclusive(self.running, (code, item_id)):
@@ -464,6 +479,7 @@ class LanguageTutor:
                     "format": plan.format,
                     "tier": plan.tier,
                     "card": target.card,
+                    "reel": reel,
                 }
                 data["items"][item_id] = node
                 self.memory.save(code, data)
@@ -565,10 +581,11 @@ class LanguageTutor:
                 entry += f"\n{MARKER} évaluation non vérifiée ({reason})"
                 feedback += f"\n\n{MARKER} нормы и употребление не подтверждены"
             diaries.add(item_id, "sessions", provider, entry)
+            event = None
             if disputed:
                 node = self.memory.item(self.memory.load(code), item_id)
             else:
-                node = self._record(
+                node, event = self._record(
                     code, item_id, pending, scores, verified, latency_ms, received, tag, corrections
                 )
                 mark = "" if verified else f"{MARKER} "
@@ -593,6 +610,7 @@ class LanguageTutor:
                     "notes": check.notes,
                 },
                 "verification": check.status if verified or disputed else MARKER,
+                "skill_event": event,
                 **self.public(node),
                 "provider": provider,
                 "usage": {"total_tokens": answer.prompt_tokens + answer.completion_tokens},
@@ -609,12 +627,15 @@ class LanguageTutor:
         received: datetime,
         tag: str | None,
         corrections: list[list[str]],
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Запись после ответа и событие навыка."""
         config, today = self.packs[code].srs, self.log.today()
         quality, hint = fmean(scores.values()), pending["hint_used"]
         latency = telemetry.answer_time(latency_ms, pending["created"], received)
         data = self.memory.load(code)
         node = self.memory.item(data, item_id)
+        skill = skill_of(node)
+        on_time = node["srs"] is None or srs.is_due(node["srs"], today)
         known = [node["dimensions"][name] for name in scores if name in node["dimensions"]]
         review = pending["format"] == REVIEW_FORMAT
         self.log.record(
@@ -641,20 +662,40 @@ class LanguageTutor:
             data["introduced"] = {today.isoformat(): count + 1}  # прошлые дни не нужны
         if review:
             # Повтор ошибки двигает её карточку, а не расписание всей конструкции.
-            if card := data["cards"].get(pending["card"]):
+            card = data["cards"].get(pending["card"])
+            on_time = bool(card) and srs.is_due(card["srs"], today)
+            if card:
                 card["srs"] = srs.review(card["srs"], quality, today, config, verified, hint)
                 if card["srs"]["reps"] >= srs.RETIRE_AFTER:
                     del data["cards"][pending["card"]]
         else:
             current = node["srs"] or srs.new_card(config, today)
             node["srs"] = srs.review(current, quality, today, config, verified, hint)
+        node["skill"], happened, gained = skills.answered(
+            skill,
+            quality=quality,
+            verified=verified,
+            known=level(node) >= KNOWN,
+            on_time=on_time,
+            hint=hint,
+            format=pending["format"],
+            today=today,
+        )
         data["items"][item_id] = node
         if verified:  # неподтверждённое исправление заучивать нельзя
             for wrong, right in corrections:
                 fresh = srs.review(srs.new_card(config, today), 0.0, today, config)
                 add_card(data, item_id, tag, wrong, right, fresh | {"lapses": 0})
         self.memory.save(code, data)
-        return node
+        event = happened and {
+            "id": pending["step_id"],
+            "kind": happened,
+            "xp": gained,
+            "verification": "verified" if verified else MARKER,
+            "reel": pending.get("reel"),  # карточка ленты, с которой начали заниматься
+            "skill": self.skill(code, item_id, node),
+        }
+        return node, event
 
     # --- показ ---
 
@@ -669,6 +710,12 @@ class LanguageTutor:
             "srs": plan and {k: plan[k] for k in ("interval", "due", "reps", "lapses")},
             "engine": telemetry.public_engine(node["engine"]),
         }
+
+    def skill(self, code: str, item_id: str, node: dict[str, Any]) -> dict[str, Any]:
+        plan = node["srs"]
+        due = bool(plan) and srs.is_due(plan, self.log.today())
+        about = {"language": code, "item": item_id, "title": self.item(code, item_id).title}
+        return skills.public(skill_of(node), f"{code}.{item_id}", due) | about
 
     def overview(self) -> dict[str, Any]:
         today, languages = self.log.today(), []
@@ -693,6 +740,7 @@ class LanguageTutor:
                             "title": item.title,
                             "about": item.about,
                             "missing": self.missing(code, data, i),
+                            "skill": self.skill(code, i, nodes[i]),
                         }
                         | self.public(nodes[i])
                         for i, item in pack.items.items()
@@ -717,6 +765,7 @@ class LanguageStep(StrictModel):
     item: Id | None = None
     format: Id | None = None
     ignore_fatigue: bool = False
+    reel: Hex | None = None
 
 
 class LanguageHint(StrictModel):
@@ -778,7 +827,8 @@ def language_router(tutor: LanguageTutor) -> APIRouter:
             due = tutor.next_due(body.language)
             return {"status": target.halt, "language": body.language, "next_due": due}
         return await meter.run(
-            reservation, lambda: tutor.step(body.language, target, body.format, reservation)
+            reservation,
+            lambda: tutor.step(body.language, target, body.format, reservation, body.reel),
         )
 
     @router.post("/v1/study/languages/hint")

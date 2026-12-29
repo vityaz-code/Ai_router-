@@ -68,7 +68,7 @@ APIS = {
             rf"subjects|sync|quarantine|cours|readiness|grades|step|hint|answer|boss|boss/answer|telemetry|tree/{NAME}"
             rf"|diaries/{NAME}/{NAME}"
             rf"|languages|languages/(step|hint|answer)|languages/diaries/(es|fr|en)/{NAME}"
-            rf"|languages/feed/(es|fr|en|animation)"
+            rf"|languages/feed/(es|fr|en|animation)|languages/feed/(es|fr|en)/{NAME}"
         ),
         {path: f"/internal/study/{path}/reserve" for path in STUDY_METERED},
         dict.fromkeys(STUDY_METERED, 1800) | {"sync": 300},

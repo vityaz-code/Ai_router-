@@ -226,6 +226,11 @@ class ContractTest {
             val graded = languages.answer(step, "Texto", 1L)
             assertEquals("graded", graded.status)
             assertNotNull(graded.srs)
+            val event = graded.skillEvent!!
+            // С подсказкой XP вдвое меньше, а конструкция ещё не считается знакомой: навык закрыт
+            assertEquals(Triple("xp", 5, "verified"), Triple(event.kind, event.xp, event.verification))
+            assertEquals("${language.id}.$item" to 0, event.skill.id to event.skill.tier)
+            assertTrue(languages.overview().languages.single { it.id == language.id }.unlockedSkills().isEmpty())
             assertTrue("Texto" in languages.diary(language.id, item)!!)
         }
         assertTrue(languages.overview().quota.used > 0)
@@ -240,6 +245,12 @@ class ContractTest {
         assertEquals(made.card!!.id, card.id)
         assertEquals(listOf("appear", "build", "highlight"), card.animation!!.frames.map { it.motion })
         assertTrue(card.ttlSeconds > 0)
+        assertEquals("es.${card.item}" to card.skill!!.tier + 1, card.skillId to card.targetTier)
+        assertEquals(card.id, feeds.feed("es", card.item).visible(0).first().id)
+        val step = languages.step("es", card.item, reel = card.id)
+        val event = languages.answer(step, "Texto").skillEvent!!
+        assertEquals(Triple("unlocked", 1, card.id), Triple(event.kind, event.skill.tier, event.reel))
+        assertEquals(listOf(event.skill), languages.overview().languages.single { it.id == "es" }.unlockedSkills())
         assertEquals(403, status { FeedApi(endpoint, tokens.getValue(Department.DAILY)).feed("es") })
         assertEquals(403, status { LanguageApi(endpoint, tokens.getValue(Department.CODING)).overview() })
     }

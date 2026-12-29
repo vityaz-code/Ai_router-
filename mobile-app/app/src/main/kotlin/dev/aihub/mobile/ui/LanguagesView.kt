@@ -25,11 +25,11 @@ import dev.aihub.core.toMarkdown
 import dev.aihub.mobile.LanguageModel
 import java.util.Locale
 
-private val VIEWS = listOf("learn" to "Занятие", "items" to "Конструкции", "history" to "История")
+private val VIEWS = listOf("learn" to "Занятие", "items" to "Конструкции", "skills" to "Навыки", "history" to "История")
 private val KINDS = mapOf("new" to "Новое", "due" to "Повторение по сроку", "error" to "Возвращаем твою ошибку")
 
 @Composable
-fun LanguagesView(model: LanguageModel, onFeed: (String) -> Unit) {
+fun LanguagesView(model: LanguageModel, onFeed: (language: String, skill: String?) -> Unit) {
     LaunchedEffect(Unit) { if (model.overview == null) model.refresh() }
     CountActiveTime(model.timer)
     var view by remember { mutableStateOf("learn") }
@@ -39,12 +39,13 @@ fun LanguagesView(model: LanguageModel, onFeed: (String) -> Unit) {
     val language = model.language
     when (view) {
         "learn" -> {
-            model.step?.let { CurrentStep(model, it) }
+            model.step?.let { CurrentStep(model, it, onFeed) }
             if (language == null) Action("Обновить", enabled = model.busy == null, onClick = model::refresh) else Learn(model, language, onFeed)
         }
         "items" -> language?.items?.let { items ->
             Section("Конструкции") { items.forEach { ItemRow(model, it, items) } }
         }
+        "skills" -> model.overview?.languages?.let { all -> SkillsView(all) { onFeed(it.language, it.item) } }
         else -> {
             if (model.history.isEmpty()) Muted("Здесь появятся задания и ответы по языкам. В историю школы они не попадают.")
             History(model.history, "languages-history.md", model::export)
@@ -53,20 +54,20 @@ fun LanguagesView(model: LanguageModel, onFeed: (String) -> Unit) {
 }
 
 @Composable
-private fun Learn(model: LanguageModel, language: Language, onFeed: (String) -> Unit) {
+private fun Learn(model: LanguageModel, language: Language, onFeed: (String, String?) -> Unit) {
     Section("${language.name}, ${language.level}") {
         Text("К повторению: ${language.due}, своих ошибок: ${language.errorsDue}, нового на сегодня: ${language.newLeft}")
         Choice(listOf<Pair<String?, String>>(null to "по телеметрии") + language.formats.keys.map { it to label(it) }, model.format) { model.format = it }
         Muted(model.format?.let { language.formats[it] } ?: "Формат выберет сервер: по весам и по тому, что было недавно.")
         Primary("Дальше", model.busy == null) { model.nextStep() }
-        Secondary("Лента объяснений") { onFeed(language.id) }
+        Secondary("Лента объяснений") { onFeed(language.id, null) }
     }
     UnderTheHood(model.overview?.telemetry, language.id) { id -> language.items.find { it.id == id }?.title ?: id }
     model.overview?.quota?.let { Muted("Токены языков сегодня: ${percent(it.used.toDouble() / it.limit)} от их лимита.") }
 }
 
 @Composable
-private fun CurrentStep(model: LanguageModel, step: LanguageStep) = Section(step.title ?: "Шаг") {
+private fun CurrentStep(model: LanguageModel, step: LanguageStep, onFeed: (String, String?) -> Unit) = Section(step.title ?: "Шаг") {
     when (step.status) {
         "rest" -> Rest(model.busy == null) { model.nextStep(ignoreFatigue = true) }
         "done_today" -> {
@@ -84,6 +85,9 @@ private fun CurrentStep(model: LanguageModel, step: LanguageStep) = Section(step
         Verdict(Verification.of(graded.verification))
         MarkdownText(graded.toMarkdown().substringAfter('\n'))
         Text("Освоено: ${percent(graded.mastery)}")
+        graded.skillEvent?.takeIf { it.reel != null }?.let { event ->
+            Action("Вернуться в ленту") { onFeed(event.skill.language, event.skill.item) }
+        }
         graded.srs?.let { Muted("Следующее повторение: ${it.due}") }
         Muted(describe(graded.engine))
     }

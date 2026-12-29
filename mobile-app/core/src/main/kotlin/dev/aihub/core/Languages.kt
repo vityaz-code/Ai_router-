@@ -18,6 +18,7 @@ data class LanguageItem(
     val closed: Boolean,
     val srs: SrsState? = null, // null - ещё не начато
     val engine: Engine,
+    val skill: SkillNode? = null, // null - сервер старше навыков
 )
 
 @Serializable
@@ -82,6 +83,7 @@ data class LanguageGraded(
     val closed: Boolean,
     val srs: SrsState? = null,
     val engine: Engine,
+    @SerialName("skill_event") val skillEvent: SkillUnlockEvent? = null, // null - ответ навыку ничего не дал
 )
 
 class LanguageApi(endpoint: Endpoint, token: Token) {
@@ -93,6 +95,7 @@ class LanguageApi(endpoint: Endpoint, token: Token) {
         val item: String? = null,
         val format: String? = null,
         @SerialName("ignore_fatigue") val ignoreFatigue: Boolean = false,
+        val reel: String? = null,
     )
 
     @Serializable
@@ -109,8 +112,11 @@ class LanguageApi(endpoint: Endpoint, token: Token) {
 
     suspend fun overview(): LanguagesOverview = ApiJson.decodeFromString(gateway.get("v1", "study", "languages"))
 
-    suspend fun step(language: String, item: String? = null, format: String? = null, ignoreFatigue: Boolean = false): LanguageStep {
-        val body = ApiJson.encodeToString(StepRequest(language, item, format, ignoreFatigue))
+    /** reel - карточка ленты, с которой начали заниматься. */
+    suspend fun step(
+        language: String, item: String? = null, format: String? = null, ignoreFatigue: Boolean = false, reel: String? = null,
+    ): LanguageStep {
+        val body = ApiJson.encodeToString(StepRequest(language, item, format, ignoreFatigue, reel))
         return ApiJson.decodeFromString(gateway.post(body, "v1", "study", "languages", "step", timeout = MODEL_TIMEOUT))
     }
 
@@ -144,6 +150,7 @@ fun LanguageStep.toMarkdown(): String = buildString {
 fun LanguageGraded.toMarkdown(): String = buildString {
     appendLine("**${Verification.of(verification).label}**")
     scores?.forEach { (name, score) -> appendLine("- ${label(name)}: ${percent(score)}") }
+    skillEvent?.let { appendLine("\n${it.message}") }
     feedback?.let { appendLine("\n$it") }
     if (corrections.isNotEmpty()) {
         appendLine("\n### Исправления")

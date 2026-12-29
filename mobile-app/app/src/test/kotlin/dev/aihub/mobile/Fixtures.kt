@@ -162,10 +162,15 @@ class FakeGateway : Dispatcher() {
         replies["POST /v1/study/cours"] = """{"id":"cccccccccccc","review":0}"""
         replies["POST /v1/study/grades"] = """{"id":"bbbbbbbbbbbb","subject":"maths","title":"DS","source":"manual","date":"2026-12-15","grade":13.0,
             "out_of":20.0,"points":13.0,"concepts":["derivation"],"scope":"manual","losses":{"redaction":3.0},"basis":"teacher","feedback":null}"""
+        fun skill(item: String, title: String, tier: Int, xp: Int, due: Boolean, language: String = "es") = """{"id":"$language.$item",
+            "language":"$language","item":"$item","title":"$title","unlocked":${tier > 0},"tier":$tier,"max_tier":5,"xp":$xp,
+            "tier_xp":${if (tier < 2) 0 else 20},"next_xp":${if (tier < 2) 20 else 45},"evidence":2,"unverified":1,
+            "verification":${if (tier > 0) "\"verified\"" else "null"},"due":$due}"""
         fun item(id: String, title: String, missing: String?, attempts: Int) = """{"id":"$id","title":"$title","about":"желания и планы",
             "missing":${missing?.let { "\"$it\"" }},"mastery":${if (attempts > 0) 0.6 else 0.0},"closed":false,"dimensions":{},
             "srs":${if (attempts > 0) """{"interval":2,"due":"2026-12-30","reps":2,"lapses":1}""" else "null"},
-            "engine":{"tier":2,"attempts":$attempts,"hints":0,"latency_ms":null,"error_tags":{}}}"""
+            "engine":{"tier":2,"attempts":$attempts,"hints":0,"latency_ms":null,"error_tags":{}},
+            "skill":${skill(id, title, if (attempts > 0) 1 else 0, if (attempts > 0) 14 else 0, attempts > 0)}}"""
         fun language(id: String, name: String, level: String, formats: String) = """{"id":"$id","name":"$name","level":"$level",
             "formats":{$formats},"due":1,"errors_due":2,"errors_total":3,"new_left":3,
             "items":[${item("querer", "Quiero + infinitivo", null, 2)},${item("poder", "¿Puedo…?", "querer", 0)}]}"""
@@ -184,10 +189,12 @@ class FakeGateway : Dispatcher() {
             "scores":{"exactitude":0.9},"feedback":"Верно.","error_tag":null,"corrections":[{"wrong":"Quero","right":"Quiero"}],
             "variants":[{"register":"вежливо","text":"Quisiera agua","nuance":"мягче, в кафе"}],
             "answer_check":{"status":"verified","reason":null,"notes":null},"verification":"verified","mastery":0.6,"closed":false,
-            "srs":{"interval":1,"due":"2026-12-29","reps":1,"lapses":0},"engine":$engine}"""
+            "srs":{"interval":1,"due":"2026-12-29","reps":1,"lapses":0},"engine":$engine,
+            "skill_event":{"id":"feedfeedfeed","kind":"level_up","xp":10,"verification":"verified","reel":"aaaaaaaaaaaa",
+            "skill":${skill("querer", "Quiero + infinitivo", 2, 24, false)}}}"""
         fun card(id: String, title: String, kind: String, verification: String, ttl: Int = 1_000_000) = """{"type":"animation_spec","id":"$id",
             "language":"es","level":"A1","level_source":"course","item":"querer","kind":"$kind","title":"$title","verification":"$verification",
-            "provider":"claude","created_at":"x","expires_at":"x","ttl_seconds":$ttl,"animation_spec":{"version":1,"frames":[
+            "provider":"claude","created_at":"x","expires_at":"x","ttl_seconds":$ttl,"skill_id":"es.querer","target_tier":2,"skill":${skill("querer", "Quiero + infinitivo", 1, 14, true)},"animation_spec":{"version":1,"frames":[
             {"motion":"appear","text":"Quiero agua","highlight":null,"caption":"Я хочу воды","ms":2500},
             {"motion":"build","text":"Quiero un café con leche","highlight":"Quiero","caption":"quiero = я хочу","ms":3000},
             {"motion":"highlight","text":"Quiero un café con leche","highlight":"un café con leche","caption":"дальше предмет","ms":3000}]}}"""
@@ -201,6 +208,7 @@ class FakeGateway : Dispatcher() {
         val second = card("bbbbbbbbbbbb", "Второе объяснение", "new", "[UNVERIFIED]").replace("Я хочу воды", "Воды!")
             .replace("quiero = я хочу", "глагол").replace("дальше предмет", "предмет")
         replies["GET /v1/study/languages/feed/es"] = feed("$first,$second,$video", "ok")
+        replies["GET /v1/study/languages/feed/es/querer"] = feed(first, "disabled")
         replies["GET /v1/study/languages/feed/fr"] = feed("", "disabled").replace("\"es\"", "\"fr\"").replace("A1", "B2")
         replies["POST /v1/study/languages/feed/animation"] = """{"status":"animation","language":"es","item":"querer","card":$first,
             "answer_check":{"status":"verified","reason":null,"notes":null},"verification":"verified","provider":"claude"}"""

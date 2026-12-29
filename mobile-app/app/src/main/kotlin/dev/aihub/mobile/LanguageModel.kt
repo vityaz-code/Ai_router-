@@ -12,6 +12,7 @@ import dev.aihub.core.LanguageApi
 import dev.aihub.core.LanguageGraded
 import dev.aihub.core.LanguageStep
 import dev.aihub.core.LanguagesOverview
+import dev.aihub.core.SkillUnlockEvent
 import dev.aihub.core.toMarkdown
 
 /** Языки. Со StudyModel общего состояния нет: другое хранилище, другие запросы, свой шаг. */
@@ -31,6 +32,8 @@ class LanguageModel(app: HubApp) : Model(app) {
     var diary by mutableStateOf<OpenDiary?>(null)
     var history by mutableStateOf<List<HistoryEntry>>(emptyList())
         private set
+    /** Новость о навыке для всплывающей плашки; после показа null. */
+    var news by mutableStateOf<SkillUnlockEvent?>(null)
     val timer = ActiveTimer(app::elapsed)
 
     val language get() = overview?.languages?.find { it.id == languageId }
@@ -52,10 +55,10 @@ class LanguageModel(app: HubApp) : Model(app) {
         languageId = id
     }
 
-    fun nextStep(item: String? = null, ignoreFatigue: Boolean = false) = run("Готовлю шаг. Это может занять пару минут") {
+    fun nextStep(item: String? = null, ignoreFatigue: Boolean = false, reel: String? = null) = run("Готовлю шаг. Это может занять пару минут") {
         val api = api()
         val since = app.storage.languages.generation
-        val next = api.step(requireNotNull(languageId), item, format, ignoreFatigue)
+        val next = api.step(requireNotNull(languageId), item, format, ignoreFatigue, reel)
         app.storage.languages.put(STEP, ApiJson.encodeToString(next).takeIf { next.stepId != null }, since)
         step = next
         graded = null
@@ -83,6 +86,7 @@ class LanguageModel(app: HubApp) : Model(app) {
             throw e
         }
         graded = result
+        news = result.skillEvent
         remember("${current.title}: ответ", "$text\n\n${result.toMarkdown()}", since)
         if (result.status == "graded") {
             timer.stop()
@@ -117,7 +121,7 @@ class LanguageModel(app: HubApp) : Model(app) {
     fun forget() {
         timer.stop()
         overview = null; languageId = null; format = null; step = null; hint = null; answer = ""
-        graded = null; diary = null; history = emptyList()
+        graded = null; diary = null; history = emptyList(); news = null
     }
 
     private companion object {

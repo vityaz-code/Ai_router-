@@ -20,7 +20,7 @@ data class AnimationFrame(
 data class AnimationSpec(val version: Int, val frames: List<AnimationFrame>)
 
 @Serializable
-data class FeedItem(
+data class FeedReelItem(
     val type: String,
     val id: String,
     val language: String,
@@ -39,6 +39,10 @@ data class FeedItem(
     val query: String? = null,
     @SerialName("source_url") val sourceUrl: String? = null,
     val author: String? = null,
+    // Навык карточки. У видео его нет: чему оно учит, никто не проверял.
+    @SerialName("skill_id") val skillId: String? = null,
+    @SerialName("target_tier") val targetTier: Int? = null,
+    val skill: SkillNode? = null,
 ) {
     /** Неизвестный тип, новая версия кадров или ссылка не на видео TikTok - карточка не показывается. */
     val supported: Boolean
@@ -83,18 +87,18 @@ data class VideoStatus(val status: String) {
 data class LanguageFeed(
     val language: String,
     val level: String,
-    val items: List<FeedItem>,
+    val items: List<FeedReelItem>,
     val next: FeedNext, // для чего сделать следующее объяснение
     val tiktok: VideoStatus,
 ) {
     /** Что можно показать через elapsedMillis после ответа. Часы телефона не важны: срок считается от ответа. */
-    fun visible(elapsedMillis: Long): List<FeedItem> = items.filter { it.supported && it.ttlSeconds * 1000 > elapsedMillis }
+    fun visible(elapsedMillis: Long): List<FeedReelItem> = items.filter { it.supported && it.ttlSeconds * 1000 > elapsedMillis }
 }
 
 @Serializable
 data class AnimationResult(
     val status: String, // animation | disputed
-    val card: FeedItem? = null,
+    val card: FeedReelItem? = null,
     @SerialName("answer_check") val answerCheck: FactCheck,
     val verification: String,
 )
@@ -105,8 +109,9 @@ class FeedApi(endpoint: Endpoint, token: Token) {
     @Serializable
     private data class AnimationRequest(val language: String, val item: String? = null)
 
-    suspend fun feed(language: String): LanguageFeed =
-        ApiJson.decodeFromString(gateway.get("v1", "study", "languages", "feed", language))
+    /** focus - конструкция навыка, карточки которого нужны первыми. */
+    suspend fun feed(language: String, focus: String? = null): LanguageFeed =
+        ApiJson.decodeFromString(gateway.get(*listOfNotNull("v1", "study", "languages", "feed", language, focus).toTypedArray()))
 
     /** Вызывает модель и тратит квоту языков. */
     suspend fun animate(language: String, item: String? = null): AnimationResult {

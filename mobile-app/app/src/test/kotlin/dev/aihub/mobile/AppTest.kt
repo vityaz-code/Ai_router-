@@ -552,12 +552,60 @@ class AppTest {
         shot("feed-app")
         click("Заниматься")
         wait("Собери")
-        assertEquals("""{"language":"es","item":"querer"}""", sent("/v1/study/languages/step"))
+        assertEquals("""{"language":"es","item":"querer","reel":"aaaaaaaaaaaa"}""", sent("/v1/study/languages/step"))
         click("Лента объяснений")
         wait("Quiero: чего я хочу")
         screen.runOnUiThread { screen.activity.onBackPressedDispatcher.onBackPressed() }
         wait("К повторению")
         assertNull(app.feed.language)
+    }
+
+    @Test
+    fun `confirmed answer grows the skill and the feed trains it`() {
+        click("Study")
+        wait("Mathématiques")
+        click("Языки")
+        wait("Español")
+        click("Español")
+        click("Лента объяснений")
+        wait("Навык: ступень 1 из 5")
+        click("Заниматься")
+        wait("Собери")
+        click("Quiero")
+        click("Отправить ответ")
+        wait("Скрыть")
+        screen.onAllNodesWithText("Quiero + infinitivo: ступень 2 из 5. +10 XP").onFirst().assertExists()
+        shot("skill-news")
+        click("Навыки") // плашка ничего не закрывает
+        wait("Español · es, навыков: 1")
+        wait("Пора повторить")
+        wait("14 из 20 XP, подтверждений: 2")
+        shot("skills")
+        click("Занятие")
+        click("Вернуться в ленту") // к карточкам этого же навыка
+        until { app.feed.items.isNotEmpty() }
+        assertEquals("es" to "querer", app.feed.language to app.feed.focus)
+        screen.runOnUiThread { screen.activity.onBackPressedDispatcher.onBackPressed() }
+        click("Навыки")
+        click("Тренировать в ленте")
+        until { app.feed.items.map { it.id } == listOf("aaaaaaaaaaaa") }
+        assertTrue(app.storage.study.history().isEmpty()) // школа о навыках не знает
+    }
+
+    @Test
+    fun `skill news leaves by itself`() {
+        click("Study")
+        wait("Mathématiques")
+        click("Языки")
+        wait("Español")
+        click("Español")
+        click("Дальше")
+        wait("Собери")
+        click("Quiero")
+        click("Отправить ответ")
+        until { app.languages.news != null }
+        until { app.languages.news == null }
+        wait("Quiero + infinitivo: ступень 2 из 5. +10 XP") // осталась в оценке
     }
 
     @Test

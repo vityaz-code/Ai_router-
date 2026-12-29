@@ -43,7 +43,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import dev.aihub.core.AnimationFrame
-import dev.aihub.core.FeedItem
+import dev.aihub.core.FeedReelItem
 import dev.aihub.core.Verification
 import dev.aihub.mobile.FeedModel
 import dev.aihub.mobile.openPage
@@ -58,7 +58,7 @@ private const val EXPIRY_CHECK = 60_000L
 
 /** Лента на весь экран: одна карточка - одна страница, последняя предлагает сделать следующее объяснение. */
 @Composable
-fun FeedScreen(model: FeedModel, name: String, onPractice: (String) -> Unit) {
+fun FeedScreen(model: FeedModel, name: String, onPractice: (FeedReelItem) -> Unit) {
     BackHandler(onBack = model::close)
     LaunchedEffect(model.feed) {
         while (model.items.isNotEmpty()) {
@@ -68,12 +68,15 @@ fun FeedScreen(model: FeedModel, name: String, onPractice: (String) -> Unit) {
     }
     val items = model.items
     val pager = rememberPagerState { items.size + 1 }
+    // Для навыка ещё нет объяснения: предложение сделать его идёт первой страницей, а не последней.
+    val offerFirst = model.focus != null && items.isNotEmpty() && items.none { it.item == model.focus }
+    fun at(page: Int) = items.getOrNull(if (offerFirst) page - 1 else page)
     // Пейджер держится за ключ страницы. С одним ключом «ещё» он после загрузки открыл бы ленту с конца.
     val last = if (items.isEmpty()) "empty" else "more"
     LaunchedEffect(model.fresh, items) {
         val index = items.indexOfFirst { it.id == model.fresh }
         if (index >= 0) {
-            pager.scrollToPage(index)
+            pager.scrollToPage(if (offerFirst) index + 1 else index)
             model.fresh = null
         }
     }
@@ -87,11 +90,11 @@ fun FeedScreen(model: FeedModel, name: String, onPractice: (String) -> Unit) {
             Muted(listOfNotNull("Лента", name, model.feed?.level).joinToString(" · "), Modifier.semantics { heading() })
         }
         Status(model)
-        VerticalPager(pager, Modifier.weight(1f), pageSpacing = 12.dp, key = { items.getOrNull(it)?.id ?: last }) { page ->
-            val item = items.getOrNull(page)
+        VerticalPager(pager, Modifier.weight(1f), pageSpacing = 12.dp, key = { at(it)?.id ?: last }) { page ->
+            val item = at(page)
             when {
-                item == null -> More(model, empty = items.isEmpty())
-                item.animation != null -> Explainer(item, resumed && pager.settledPage == page) { onPractice(item.item.orEmpty()) }
+                item == null -> More(model, if (items.isEmpty()) "Лента пока пуста" else if (offerFirst) "Для этого навыка объяснения ещё нет" else "Это всё на сейчас")
+                item.animation != null -> Explainer(item, resumed && pager.settledPage == page) { onPractice(item) }
                 else -> Video(item)
             }
         }
@@ -116,7 +119,7 @@ private fun CardTitle(text: String) = Text(text, Modifier.semantics { heading() 
  * «Удалить анимации» и с TalkBack все кадры сразу стоят списком: содержание то же, движения нет.
  */
 @Composable
-private fun Explainer(item: FeedItem, active: Boolean, onPractice: () -> Unit) {
+private fun Explainer(item: FeedReelItem, active: Boolean, onPractice: () -> Unit) {
     val frames = item.animation!!.frames
     val effects = LocalEffects.current
     val animated = effects.motion && effects.depth && !rememberTouchExploration()
@@ -130,7 +133,8 @@ private fun Explainer(item: FeedItem, active: Boolean, onPractice: () -> Unit) {
     Card({
         Verdict(Verification.of(item.verification))
         CardTitle(item.title)
-        Muted(listOfNotNull(item.level, REASONS[item.kind], item.provider?.let { "кадры: $it" }).joinToString(" · "))
+        item.skill?.let { SkillBadge(it, item.targetTier) }
+        Muted(listOfNotNull(item.level, REASONS[item.kind].takeIf { item.skill?.due != true }, item.provider?.let { "кадры: $it" }).joinToString(" · "))
         if (animated) {
             ScaleBar((index + 1f) / frames.size)
             MovingFrame(frames[index], index, active && playing)
@@ -202,7 +206,7 @@ private fun rememberTouchExploration(): Boolean {
 
 /** Само видео здесь не загружается: приложение не обращается к TikTok, страницу открывает браузер. */
 @Composable
-private fun Video(item: FeedItem) {
+private fun Video(item: FeedReelItem) {
     val context = LocalContext.current
     var failed by remember { mutableStateOf(false) }
     Card({
@@ -221,9 +225,9 @@ private fun Video(item: FeedItem) {
 // --- конец ленты ---
 
 @Composable
-private fun More(model: FeedModel, empty: Boolean) = Card({
+private fun More(model: FeedModel, title: String) = Card({
     val feed = model.feed
-    CardTitle(if (empty) "Лента пока пуста" else "Это всё на сейчас")
+    CardTitle(title)
     if (feed != null) {
         Text("Следующее объяснение: ${feed.next.title}")
         Muted("Кадры напишет модель на сервере, проверит Gemini. Это тратит токены языков, поэтому только по кнопке.")
