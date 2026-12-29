@@ -47,7 +47,9 @@ class ReadPageTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_same_page_is_cached(self):
         first = await self.read()
-        self.assertEqual(await self.read(), first)
+        second = await self.read()
+        self.assertEqual(second.words, first.words)
+        self.assertEqual(second.audio_base64, first.audio_base64)
         await self.read(screenshot(header="black"))  # only the cropped part differs
         self.assertEqual(self.calls(), (1, 1))
 
@@ -58,6 +60,28 @@ class ReadPageTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls(), (1, 3))
         await self.read(voice="de-DE-KatjaNeural")  # another OCR language
         self.assertEqual(self.calls(), (2, 4))
+
+    async def test_stats(self):
+        self.ocr.recognize.return_value = [
+            main.WordBox(text, 10 * i, 5, 9, 10)
+            for i, text in enumerate(["oui", "!", "non"])
+        ]
+        stats = (await self.read()).stats
+        self.assertGreaterEqual(stats.ocr_ms, 0)
+        self.assertGreaterEqual(stats.tts_ms, 0)
+        self.assertGreaterEqual(stats.total_ms, stats.ocr_ms)
+        self.assertFalse(stats.cache_hit)
+        self.assertEqual((stats.word_count, stats.aligned_count), (2, 1))
+
+        stats = (await self.read()).stats
+        self.assertEqual((stats.ocr_ms, stats.tts_ms), (None, None))
+        self.assertTrue(stats.cache_hit)
+        self.assertEqual((stats.word_count, stats.aligned_count), (2, 1))
+
+        stats = (await self.read(rate="+25%")).stats  # only OCR is cached
+        self.assertIsNone(stats.ocr_ms)
+        self.assertIsNotNone(stats.tts_ms)
+        self.assertFalse(stats.cache_hit)
 
     async def test_failed_speech_is_not_cached(self):
         self.tts.side_effect = [OSError("offline"), self.tts.return_value]

@@ -8,6 +8,7 @@
 
   const logic = globalThis.pageReaderLogic;
   const HOST_ID = "page-reader-host";
+  const DISPOSE_EVENT = "page-reader-dispose";
   const VOICES = {
     "fr-FR-DeniseNeural": "FR · Denise",
     "fr-FR-HenriNeural": "FR · Henri",
@@ -31,7 +32,11 @@
 
   // ------------------------------------------------------------ interface
 
-  document.getElementById(HOST_ID)?.remove(); // left over from an extension reload
+  // After an extension reload, the previous copy of this script still runs, in a
+  // JavaScript world of its own. The page's DOM is the only way to reach it.
+  const previous = document.getElementById(HOST_ID);
+  previous?.dispatchEvent(new Event(DISPOSE_EVENT));
+  previous?.remove();
   const host = document.createElement("div");
   host.id = HOST_ID;
   host.style.cssText =
@@ -46,10 +51,11 @@
       }
       #player {
         position: absolute; right: 20px; bottom: 20px; pointer-events: auto;
-        display: flex; align-items: center; gap: 6px; padding: 8px 10px;
+        padding: 8px 10px; max-width: calc(100% - 60px);
         font: 13px system-ui, sans-serif; color: #fff; background: #1f2328;
         border-radius: 12px; box-shadow: 0 4px 18px rgba(0, 0, 0, .35);
       }
+      .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
       button, select {
         font: inherit; color: inherit; background: #343a41; border: 0;
         border-radius: 7px; height: 30px; padding: 0 8px; cursor: pointer;
@@ -63,27 +69,30 @@
         width: 44px; height: 30px; box-sizing: border-box; padding: 0 4px;
         font: inherit; color: inherit; background: #343a41; border: 0; border-radius: 7px;
       }
-      #margins { display: flex; gap: 6px; }
-      #margins[hidden] { display: none; }
+      [hidden] { display: none !important; }
+      #diagnosticsText { margin-top: 6px; font-size: 12px; opacity: .8; }
       #status { max-width: 260px; }
       #status:empty { display: none; }
     </style>
     <div id="mark"></div>
-    <div id="player">
+    <div id="player"><div class="row">
       <button id="play" aria-label="Play" title="Alt+P">▶</button>
       <button id="next" aria-label="Next page" title="Alt+N">⏭</button>
       <select id="voice" aria-label="Voice"></select>
       <select id="rate" aria-label="Rate"></select>
       <label title="Turn the page and keep reading"><input id="auto" type="checkbox">Auto</label>
-      <button id="settings" aria-label="Margins" aria-expanded="false">⚙</button>
-      <span id="margins" hidden>
+      <button id="settings" aria-label="Settings" aria-expanded="false">⚙</button>
+      <span id="panel" class="row" hidden>
         <label title="Toolbar height to ignore, % of the window">Top
           <input id="cropTop" type="number" min="0" max="40" step="1"></label>
         <label title="Footer height to ignore, % of the window">Bottom
           <input id="cropBottom" type="number" min="0" max="40" step="1"></label>
+        <button id="resetMargins" aria-label="Reset margins" title="Reset margins">↺</button>
+        <label title="Show timing, cache and alignment of the last page">
+          <input id="diagnostics" type="checkbox">Diagnostics</label>
       </span>
       <span id="status" role="status"></span>
-    </div>`;
+    </div><div id="diagnosticsText" hidden></div></div>`;
 
   const $ = (id) => root.getElementById(id);
   const mark = $("mark");
@@ -93,6 +102,7 @@
   const voiceSelect = $("voice");
   const rateSelect = $("rate");
   const autoBox = $("auto");
+  const diagnosticsBox = $("diagnostics");
   const cropInputs = { cropTop: $("cropTop"), cropBottom: $("cropBottom") };
   for (const [value, label] of Object.entries(VOICES)) voiceSelect.add(new Option(label, value));
   for (const [value, label] of Object.entries(RATES)) rateSelect.add(new Option(label, value));
@@ -164,6 +174,12 @@
       this.dispatchEvent(new Event("play"));
     }
 
+    close() {
+      this.unload();
+      this.#context?.close();
+      this.#context = null;
+    }
+
     pause() {
       if (!this.#source) return;
       this.#position = this.currentTime;
@@ -185,9 +201,24 @@
   let frame = 0;
   let busy = false; // turning or reading in a page
   let generation = 0; // bumped to discard results that are no longer wanted
+  let lastRead = {}; // for the diagnostics line, see logic.describeRead
+  const waits = new Set(); // functions that end a pending sleep() or nextFrame() now
+  const lifetime = new AbortController(); // removes the listeners on the page
 
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const nextFrame = () => new Promise(requestAnimationFrame);
+  /** `schedule` starts a timer that calls its argument; `cancel` stops that timer. */
+  function wait(schedule, cancel) {
+    return new Promise((resolve) => {
+      const finish = () => {
+        cancel(timer);
+        waits.delete(finish);
+        resolve();
+      };
+      const timer = schedule(finish);
+      waits.add(finish);
+    });
+  }
+  const sleep = (ms) => wait((done) => setTimeout(done, ms), clearTimeout);
+  const nextFrame = () => wait(requestAnimationFrame, cancelAnimationFrame);
   const setStatus = (text) => { $("status").textContent = text; };
 
   function setBusy(value) {
@@ -208,6 +239,8 @@
    */
   function unload() {
     generation++;
+    // Ended early rather than dropped, so that the waiting code runs its cleanup.
+    for (const finish of [...waits]) finish();
     audio.unload();
     words = [];
     anchor = null;
@@ -249,9 +282,14 @@
     await nextFrame();
     await nextFrame();
     if (mine !== generation) return null;
+    const startedAt = performance.now();
     const area = visibleArea();
     const foundAnchor = findAnchor(area);
     try {
+      // Undefined once the extension has been reloaded or removed.
+      if (!chrome.runtime?.id) {
+        throw new Error("The extension was reloaded. Click its toolbar icon.");
+      }
       const reply = await chrome.runtime.sendMessage({
         type: "read-page",
         id: mine,
@@ -264,7 +302,7 @@
         error.reason = reply?.reason;
         throw error;
       }
-      return { data: reply.data, area, foundAnchor };
+      return { data: reply.data, area, foundAnchor, startedAt };
     } finally {
       if (mine === generation) host.style.visibility = "";
     }
@@ -286,7 +324,7 @@
       const page = turnFirst ? await requestNewPage(mine) : await requestPage(mine);
       if (mine !== generation) return;
 
-      const { data, area, foundAnchor } = page;
+      const { data, area, foundAnchor, startedAt } = page;
       const bytes = Uint8Array.from(atob(data.audio_base64), (c) => c.charCodeAt(0));
       const buffer = await audio.decode(bytes);
       if (mine !== generation) return;
@@ -303,6 +341,7 @@
       audio.load(buffer);
       audio.play(words[resumeAt]?.start ?? 0);
       setStatus("");
+      showDiagnostics({ latency: performance.now() - startedAt, stats: data.stats });
     } catch (error) {
       if (mine === generation) setStatus(error.message);
     } finally {
@@ -345,7 +384,7 @@
     });
     try {
       const turnedAt = performance.now();
-      pressNextPage();
+      showDiagnostics({ turn: pressNextPage() });
       let settled = false;
       while (!settled && mine === generation) {
         await sleep(SETTLE_POLL_MS);
@@ -372,12 +411,13 @@
   const isInMargins = (element) =>
     logic.isInMargins(element.getBoundingClientRect(), window.innerHeight, settings);
 
+  /** Returns how it was done, for the diagnostics line. */
   function pressNextPage() {
     const button = [...document.querySelectorAll(NEXT_PAGE_SELECTOR)]
       .find((element) => !isInMargins(element));
     if (button) {
       button.click();
-      return;
+      return "button";
     }
     const init = {
       key: "ArrowRight", code: "ArrowRight", keyCode: 39, which: 39,
@@ -385,6 +425,7 @@
     };
     document.body.dispatchEvent(new KeyboardEvent("keydown", init));
     document.body.dispatchEvent(new KeyboardEvent("keyup", init));
+    return "arrow key (no button found)";
   }
 
   // ------------------------------------------------------------ highlight
@@ -465,7 +506,7 @@
 
   function save(changes) {
     settings = { ...settings, ...changes };
-    chrome.storage.local.set(changes);
+    chrome.storage?.local.set(changes); // undefined after an extension reload
   }
 
   function voiceChanged() {
@@ -480,18 +521,36 @@
   autoBox.addEventListener("change", () => save({ autoTurn: autoBox.checked }));
 
   $("settings").addEventListener("click", () => {
-    const margins = $("margins");
-    margins.hidden = !margins.hidden;
-    $("settings").setAttribute("aria-expanded", String(!margins.hidden));
+    const panel = $("panel");
+    panel.hidden = !panel.hidden;
+    $("settings").setAttribute("aria-expanded", String(!panel.hidden));
   });
-  for (const [key, input] of Object.entries(cropInputs)) {
-    input.addEventListener("change", () => {
-      if (input.value !== "" && input.validity.valid) {
-        save({ [key]: input.valueAsNumber / 100 });
-        unload(); // the next Play reads the page with the new margins
-      }
-      showSettings();
-    });
+
+  function setMargins(cropTop, cropBottom) {
+    if (cropTop !== settings.cropTop || cropBottom !== settings.cropBottom) {
+      save({ cropTop, cropBottom });
+      unload(); // the next Play reads the page with the new margins
+    }
+    showSettings(); // also replaces text that was not a valid number
+  }
+  for (const input of Object.values(cropInputs)) {
+    input.addEventListener("change", () => setMargins(
+      ...["cropTop", "cropBottom"].map((key) =>
+        logic.clampCrop(cropInputs[key].valueAsNumber / 100, settings[key])),
+    ));
+  }
+  $("resetMargins").addEventListener("click", () =>
+    setMargins(logic.DEFAULTS.cropTop, logic.DEFAULTS.cropBottom));
+
+  diagnosticsBox.addEventListener("change", () => {
+    save({ diagnostics: diagnosticsBox.checked });
+    showDiagnostics();
+  });
+
+  function showDiagnostics(changes) {
+    lastRead = { ...lastRead, ...changes };
+    $("diagnosticsText").hidden = !settings.diagnostics;
+    $("diagnosticsText").textContent = logic.describeRead(lastRead);
   }
 
   function showSettings() {
@@ -501,14 +560,17 @@
     for (const [key, input] of Object.entries(cropInputs)) {
       input.value = Math.round(settings[key] * 100);
     }
+    diagnosticsBox.checked = settings.diagnostics;
+    showDiagnostics();
   }
 
   // Manual page turns and resizes make the boxes wrong. isTrusted excludes our
   // own synthetic page turn.
-  window.addEventListener("resize", unload);
+  const { signal } = lifetime;
+  window.addEventListener("resize", unload, { signal });
   window.addEventListener("scroll", () => {
     if (words.length && audio.paused && !audio.ended) draw();
-  }, { capture: true, passive: true });
+  }, { capture: true, passive: true, signal });
   window.addEventListener("keydown", (event) => {
     if (!event.isTrusted || host.style.display === "none") return;
     // Outside the closed shadow root, events from the player only show its host.
@@ -522,15 +584,23 @@
     } else if (PAGE_KEYS.includes(event.key) && event.target !== host) {
       unload();
     }
-  }, true);
+  }, { capture: true, signal });
   window.addEventListener("click", (event) => {
     const chevron = event.isTrusted && event.target.closest?.(CHEVRON_SELECTOR);
     if (chevron && !isInMargins(chevron)) unload();
-  }, true);
+  }, { capture: true, signal });
 
+  // Chrome drops this listener itself when the extension is reloaded.
   chrome.runtime.onMessage.addListener((message) => {
     if (message.type === "captured" && message.id === generation) host.style.visibility = "";
   });
+
+  // Sent by the copy of this script that replaces this one.
+  host.addEventListener(DISPOSE_EVENT, () => {
+    unload();
+    audio.close();
+    lifetime.abort();
+  }, { once: true });
 
   showSettings();
   chrome.storage.local.get(Object.keys(logic.DEFAULTS)).then((stored) => {

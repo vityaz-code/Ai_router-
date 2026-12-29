@@ -55,7 +55,8 @@ Load the extension: open `chrome://extensions`, turn on **Developer mode**, clic
 | | `Alt+S` | Stop and clear the highlight |
 | Voice, rate | | Apply at once while playing, from the current word |
 | Auto | | At the end of a page, turn it and keep reading. Off by default |
-| ⚙ | | Height of Kindle's toolbar and footer to ignore, 0–40% of the window |
+| ⚙ Top, Bottom | | Height of Kindle's toolbar and footer to ignore, 0–40% of the window. ↺ resets both to 8% |
+| ⚙ Diagnostics | | Show details about the last page. Off by default |
 
 On a Mac, `Alt` is `Option`. Shortcuts use the key's position on a US keyboard, work
 only while the player is visible, and are ignored while you type in a text field.
@@ -85,14 +86,67 @@ Restarting the server clears the cache.
 | `voice` | `fr-FR-DeniseNeural` | edge-tts voice |
 | `rate` | `+0%` | edge-tts rate |
 
-Returns `{audio_base64, mime, words}`. Each word is `{text, x, y, w, h, start, end}`:
-pixels of the full screenshot, and seconds.
+Returns `{audio_base64, mime, words, stats}`. Each word is
+`{text, x, y, w, h, start, end}`: pixels of the full screenshot, and seconds.
+
+| `stats` field | Meaning |
+| --- | --- |
+| `ocr_ms`, `tts_ms` | Time for text recognition and speech, or `null` if cached |
+| `total_ms` | Time for the whole request on the server |
+| `cache_hit` | `true` if neither recognition nor speech had to run |
+| `word_count` | Recognized words, not counting lone punctuation marks |
+| `aligned_count` | Words timed by the speech service. The rest are estimated |
 
 Errors have a `detail` message: `400` bad image, `422` invalid field or no text on
 the page, `502` speech failed, `503` OCR unavailable.
 
 To use another OCR engine, implement `OCRProvider` in `server/main.py` and assign
 it to `ocr`.
+
+## Troubleshooting
+
+Turn on **⚙ Diagnostics** and read a page. The player then shows, for example:
+
+```
+1.42 s · cache miss (OCR 210 ms, speech 980 ms) · aligned 198/200 (99%) · page turn: button
+```
+
+| Part | Meaning |
+| --- | --- |
+| `1.42 s` | From the screenshot to the start of playback |
+| `cache` | Whether the server already had the page with this voice and rate |
+| `aligned` | Words timed by the speech service. If this is low, the highlight drifts: check that the voice matches the book's language |
+| `page turn` | How the last page turn was made: `button`, or `arrow key` if Kindle's button was not found |
+
+**Kindle's toolbar or page number is read aloud, or the first or last line is
+missing.** Adjust Top and Bottom under ⚙.
+
+**"The page did not turn."** Amazon can change the reader's page at any time, and the
+button selectors in this extension have not been checked against the live site.
+
+1. If Diagnostics shows `arrow key (no button found)`, the selector is out of date.
+   Click the page once, then press → yourself. If the page turns, Kindle probably
+   ignores simulated key presses, so the selector has to be fixed.
+2. Open DevTools (F12) on the book page and move the pointer over the right edge, so
+   that Kindle shows its arrow. Right-click the arrow and choose **Inspect**, or list
+   candidates in the console:
+
+   ```js
+   [...document.querySelectorAll("button, [role=button], [id*=chevron], [class*=chevron]")]
+     .filter((e) => e.getBoundingClientRect().left > innerWidth / 2)
+     .map((e) => `${e.localName}#${e.id}.${e.getAttribute("class")} ${e.ariaLabel}`)
+   ```
+
+3. Test a candidate: `document.querySelector("<selector>").click()` must turn the page.
+4. Put it in `NEXT_PAGE_SELECTOR` in `extension/content.js`. If the previous-page and
+   next-page arrows have new names, update `CHEVRON_SELECTOR` too; it detects your own
+   clicks on them.
+5. Reload the extension in `chrome://extensions` and click its toolbar icon on the book
+   page. The page itself does not need a reload.
+
+A button inside the Top or Bottom margin is never pressed and also counts as not found.
+If Diagnostics shows `button` but the page stays, the selector matches the wrong
+element.
 
 ## Tests
 
@@ -109,6 +163,7 @@ network.
 
 ## Limits
 
+- The extension has not been tested on the live Kindle site, see Troubleshooting.
 - Auto stops at a page without text, such as a full-page picture or a blank page.
   Press ⏭ to skip it.
 - At the end of the book, or if Kindle ignores the page turn, Auto tries for a few

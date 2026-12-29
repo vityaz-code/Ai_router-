@@ -5,24 +5,52 @@ globalThis.pageReaderLogic = {
     voice: "fr-FR-DeniseNeural", rate: "+0%", autoTurn: false,
     // Kindle's toolbar and footer, as fractions of the window height.
     cropTop: 0.08, cropBottom: 0.08,
+    diagnostics: false,
   },
   MAX_CROP: 0.4,
 
+  /** A crop fraction in whole percent within the limits, or `fallback` if not a number. */
+  clampCrop(value, fallback) {
+    if (!Number.isFinite(value)) return fallback;
+    return Math.round(Math.min(pageReaderLogic.MAX_CROP, Math.max(0, value)) * 100) / 100;
+  },
+
   /** Settings from storage, with defaults for anything missing or invalid. */
   parseSettings(stored, voices, rates) {
-    const { DEFAULTS, MAX_CROP } = pageReaderLogic;
-    const validCrop = (value) => Number.isFinite(value) && value >= 0 && value <= MAX_CROP;
-    const valid = {
-      voice: (value) => Object.hasOwn(voices, value),
-      rate: (value) => Object.hasOwn(rates, value),
-      autoTurn: (value) => typeof value === "boolean",
-      cropTop: validCrop,
-      cropBottom: validCrop,
+    const { DEFAULTS, clampCrop } = pageReaderLogic;
+    const known = (options) => (value, fallback) =>
+      typeof value === "string" && Object.hasOwn(options, value) ? value : fallback;
+    const flag = (value, fallback) => (typeof value === "boolean" ? value : fallback);
+    const parse = {
+      voice: known(voices), rate: known(rates), autoTurn: flag,
+      cropTop: clampCrop, cropBottom: clampCrop, diagnostics: flag,
     };
-    return Object.fromEntries(Object.entries(DEFAULTS).map(([key, fallback]) => {
-      const value = stored?.[key];
-      return [key, value !== undefined && valid[key](value) ? value : fallback];
-    }));
+    return Object.fromEntries(Object.entries(DEFAULTS).map(
+      ([key, fallback]) => [key, parse[key](stored?.[key], fallback)],
+    ));
+  },
+
+  /**
+   * One line about the last page. `latency` is in ms, from the screenshot to the
+   * start of playback; `stats` comes from the server; `turn` is how the last page
+   * turn was made. Each may be missing.
+   */
+  describeRead({ latency, stats, turn } = {}) {
+    const parts = [];
+    if (latency !== undefined) parts.push(`${(latency / 1000).toFixed(2)} s`);
+    if (stats) {
+      const step = (ms) => (ms === null ? "cached" : `${ms} ms`);
+      parts.push(stats.cache_hit
+        ? "cache hit"
+        : `cache miss (OCR ${step(stats.ocr_ms)}, speech ${step(stats.tts_ms)})`);
+      const { aligned_count: aligned, word_count: total } = stats;
+      const percent = total ? Math.floor((aligned / total) * 100) : 0;
+      parts.push(`aligned ${aligned}/${total} (${percent}%)`);
+    } else if (latency !== undefined) {
+      parts.push("no server stats: restart the updated server");
+    }
+    if (turn) parts.push(`page turn: ${turn}`);
+    return parts.join(" · ") || "No page read yet";
   },
 
   /** The action for a key press: "play", "next", "stop" or null. */

@@ -23,7 +23,7 @@ class AlignTest(unittest.TestCase):
     def check(self, words, boundaries, expected):
         text, spans = build_text(words)
         self.assertEqual(len(spans), len(words))
-        times = align(text, spans, boundaries)
+        times, _ = align(text, spans, boundaries)
         for word, actual, wanted in zip(words, times, expected, strict=True):
             for a, b in zip(actual, wanted):
                 self.assertAlmostEqual(a, b, places=3, msg=f"{word.text}: {times}")
@@ -82,6 +82,18 @@ class AlignTest(unittest.TestCase):
         # "10 000" has 6 characters, including the space.
         self.check(line("10 000 euros"), events("10 000", "euros"),
                    [(0, 0.3), (0.45, 0.9), (1, 1.9)])
+
+    # ---- coverage
+
+    def test_counts_words_matched_to_an_event(self):
+        def matched(words, *texts):
+            return align(*build_text(words), events(*texts))[1]
+
+        self.assertEqual(matched(line("oui — l'hiver !"), "oui", "l'", "hiver"), 2)
+        self.assertEqual(matched(line("exem-") + line("ple", 30), "exemple"), 2)
+        self.assertEqual(matched(line("un deux trois"), "un", "trois"), 2)
+        self.assertEqual(matched(line("un deux"), "ZZ"), 0)
+        self.assertEqual(matched(line("un deux")), 0)
 
     # ---- gaps
 

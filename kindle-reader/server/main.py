@@ -7,6 +7,7 @@ import hashlib
 import io
 import os
 import re
+import time
 import unicodedata
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
@@ -188,6 +189,11 @@ def build_text(words: list[WordBox]) -> tuple[str, list[tuple[int, int]]]:
     return text.rstrip(), spans
 
 
+def is_speakable(token: str) -> bool:
+    """Whether the voice reads this aloud, unlike a lone "!" or "—"."""
+    return any(c.isalnum() for c in token)
+
+
 def _fold(text: str) -> tuple[str, list[int], set[int]]:
     """Reduce text to what OCR and the voice agree on: plain lowercase letters
     and digits. Case, accents, ligatures, apostrophes, hyphens and spaces go.
@@ -229,8 +235,9 @@ def _find(haystack: str, needle: str, edges: set[int], cursor: int) -> int:
 
 def align(
     text: str, spans: list[tuple[int, int]], boundaries: list[Boundary]
-) -> list[tuple[float, float]]:
-    """Return a (start, end) time in seconds for every span.
+) -> tuple[list[tuple[float, float]], int]:
+    """Return a (start, end) time in seconds for every span, and how many words
+    were matched to an event. The other times are estimates.
 
     Matching is by character position, so it also works when the voice splits a
     word ("l'" + "homme") or reads several as one ("10 000").
@@ -260,7 +267,11 @@ def align(
             previous = times[i]
             times[i] = (previous[0] if previous else start, end)
 
-    return _fill_gaps(times, boundaries[-1].end if boundaries else 0.0)
+    matched = sum(
+        times[i] is not None and is_speakable(text[begin:stop])
+        for i, (begin, stop) in enumerate(spans)
+    )
+    return _fill_gaps(times, boundaries[-1].end if boundaries else 0.0), matched
 
 
 def _fill_gaps(
@@ -357,10 +368,24 @@ class TimedWord(BaseModel):
     end: float
 
 
+class ReadPageStats(BaseModel):
+    ocr_ms: int | None  # None: taken from the cache
+    tts_ms: int | None  # None: taken from the cache
+    total_ms: int
+    cache_hit: bool  # neither OCR nor speech had to run
+    word_count: int  # without lone punctuation marks, which are not spoken
+    aligned_count: int  # words timed by a speech event; the rest are estimated
+
+
 class ReadPageResponse(BaseModel):
     audio_base64: str
     mime: str
     words: list[TimedWord]
+    stats: ReadPageStats
+
+
+def ms_since(start: float) -> int:
+    return round((time.perf_counter() - start) * 1000)
 
 
 app = FastAPI(title="Kindle page reader")
@@ -392,6 +417,8 @@ async def health() -> dict:
 
 @app.post("/read-page")
 async def read_page(request: ReadPageRequest) -> ReadPageResponse:
+    started = time.perf_counter()
+    ocr_ms = tts_ms = None
     image = await asyncio.to_thread(decode_image, request.image_base64)
     top = round(image.height * request.crop_top)
     bottom = image.height - round(image.height * request.crop_bottom)
@@ -403,12 +430,15 @@ async def read_page(request: ReadPageRequest) -> ReadPageResponse:
     page_key = (await asyncio.to_thread(image_hash, page), language)
     words = ocr_cache.get(page_key)
     if words is None:
+        ocr_started = time.perf_counter()
         try:
             words = await ocr.recognize(page, language)
         except OCRError as error:
             raise HTTPException(503, str(error)) from error
+        ocr_ms = ms_since(ocr_started)
         ocr_cache.put(page_key, words)
-    if not any(c.isalnum() for word in words for c in word.text):
+    word_count = sum(is_speakable(word.text) for word in words)
+    if not word_count:
         raise HTTPException(422, "No text found on this page.")
 
     text, spans = build_text(words)
@@ -416,21 +446,34 @@ async def read_page(request: ReadPageRequest) -> ReadPageResponse:
     speech_key = (text_hash, request.voice, request.rate)
     speech = speech_cache.get(speech_key)
     if speech is None:
+        tts_started = time.perf_counter()
         try:
             speech = await synthesize(text, request.voice, request.rate)
         except Exception as error:  # edge-tts leaks aiohttp, SSL and its own errors
             raise HTTPException(502, f"Speech synthesis failed: {error}") from error
         if not all(speech):
             raise HTTPException(502, "Speech service returned no audio or word timings.")
+        tts_ms = ms_since(tts_started)
         speech_cache.put(speech_key, speech)
     audio, boundaries = speech
 
+    times, aligned_count = align(text, spans, boundaries)
     timed = []
-    for word, (start, end) in zip(words, align(text, spans, boundaries)):
+    for word, (start, end) in zip(words, times):
         box = asdict(word) | {"y": word.y + top}
         timed.append(TimedWord(**box, start=round(start, 3), end=round(end, 3)))
     return ReadPageResponse(
-        audio_base64=base64.b64encode(audio).decode(), mime="audio/mpeg", words=timed
+        audio_base64=base64.b64encode(audio).decode(),
+        mime="audio/mpeg",
+        words=timed,
+        stats=ReadPageStats(
+            ocr_ms=ocr_ms,
+            tts_ms=tts_ms,
+            total_ms=ms_since(started),
+            cache_hit=ocr_ms is None and tts_ms is None,
+            word_count=word_count,
+            aligned_count=aligned_count,
+        ),
     )
 
 

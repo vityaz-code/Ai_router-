@@ -14,15 +14,49 @@ test("settings: valid values are restored, others fall back", () => {
 
   const saved = {
     voice: "de-DE-KatjaNeural", rate: "+25%", autoTurn: true, cropTop: 0, cropBottom: 0.12,
+    diagnostics: true,
   };
   assert.deepEqual(parse(saved), saved);
   assert.deepEqual(parse({}), logic.DEFAULTS);
   assert.deepEqual(parse(undefined), logic.DEFAULTS);
   assert.deepEqual(
-    parse({ voice: "toString", rate: 1, autoTurn: "yes", cropTop: 0.9, cropBottom: NaN }),
+    parse({
+      voice: "toString", rate: 1, autoTurn: "yes", cropTop: "0.2", cropBottom: NaN,
+      diagnostics: 1,
+    }),
     logic.DEFAULTS,
   );
+  assert.equal(parse({ cropTop: 0.9 }).cropTop, 0.4);
   assert.equal(logic.DEFAULTS.autoTurn, false);
+  assert.equal(logic.DEFAULTS.diagnostics, false);
+});
+
+test("margins: clamped to whole percents from 0 to 40", () => {
+  const clamp = (value) => logic.clampCrop(value, 0.08);
+  assert.deepEqual([-0.05, 0, 0.11, 0.114, 0.4, 0.7].map(clamp), [0, 0, 0.11, 0.11, 0.4, 0.4]);
+  for (const invalid of [NaN, Infinity, undefined, null, "0.2"]) {
+    assert.equal(clamp(invalid), 0.08, String(invalid));
+  }
+});
+
+test("diagnostics: timing, cache, alignment and page turn", () => {
+  const stats = {
+    ocr_ms: 210, tts_ms: 980, total_ms: 1195, cache_hit: false,
+    word_count: 200, aligned_count: 199,
+  };
+  assert.equal(logic.describeRead({ latency: 1423, stats, turn: "button" }),
+    "1.42 s · cache miss (OCR 210 ms, speech 980 ms) · aligned 199/200 (99%) · page turn: button");
+  assert.match(logic.describeRead({ latency: 900, stats: { ...stats, ocr_ms: null } }),
+    /cache miss \(OCR cached, speech 980 ms\)/);
+  assert.equal(
+    logic.describeRead({
+      latency: 200, stats: { ...stats, ocr_ms: null, tts_ms: null, cache_hit: true },
+    }),
+    "0.20 s · cache hit · aligned 199/200 (99%)",
+  );
+  assert.match(logic.describeRead({ latency: 200 }), /no server stats/);
+  assert.equal(logic.describeRead({ turn: "button" }), "page turn: button");
+  assert.equal(logic.describeRead(), "No page read yet");
 });
 
 test("shortcuts: only plain Alt with P, N or S", () => {
