@@ -28,7 +28,6 @@
   // A page can load slowly after the turn: look again before giving up.
   const TURN_ATTEMPTS = 4;
   const TURN_RETRY_MS = 1000;
-  const GLIDE_SECONDS = 0.09;
 
   // ------------------------------------------------------------ interface
 
@@ -39,18 +38,34 @@
   previous?.remove();
   const host = document.createElement("div");
   host.id = HOST_ID;
-  host.style.cssText =
-    "all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none";
+  // Not fixed and without z-index: either would isolate the highlight from the page
+  // and turn off its blending. The layers inside are fixed instead.
+  host.style.cssText = "all:initial;position:absolute;left:0;top:0";
   const root = host.attachShadow({ mode: "closed" });
   root.innerHTML = `
     <style>
-      #mark {
-        position: absolute; left: 0; top: 0; display: none; pointer-events: none;
-        background: rgba(255, 196, 0, .38); border-radius: 4px;
-        will-change: transform, width, height;
+      /* A layer of its own, so that it blends with the page and not with the player. */
+      #marks {
+        position: fixed; inset: 0; z-index: 2147483647; overflow: hidden;
+        pointer-events: none; mix-blend-mode: multiply;
       }
+      #marks.dark { mix-blend-mode: screen; }
+      #marks.amber { --ink: 255 200 40; }
+      #marks.sage { --ink: 140 205 130; }
+      #marks.rose { --ink: 255 135 165; }
+      #marks div {
+        position: absolute; left: 0; top: 0; will-change: transform, width;
+        background: linear-gradient(
+          transparent, rgb(var(--ink) / var(--strength)) 22% 78%, transparent
+        );
+      }
+      .band { --strength: .42; border-radius: 6px; }
+      #sweep { --strength: .7; border-radius: 5px; }
+      /* Weaker, so that light text keeps its contrast. */
+      .dark .band { --strength: .26; }
+      .dark #sweep { --strength: .32; }
       #player {
-        position: absolute; right: 20px; bottom: 20px; pointer-events: auto;
+        position: fixed; right: 20px; bottom: 20px; z-index: 2147483647;
         padding: 8px 10px; max-width: calc(100% - 60px);
         font: 13px system-ui, sans-serif; color: #fff; background: #1f2328;
         border-radius: 12px; box-shadow: 0 4px 18px rgba(0, 0, 0, .35);
@@ -74,7 +89,7 @@
       #status { max-width: 260px; }
       #status:empty { display: none; }
     </style>
-    <div id="mark"></div>
+    <div id="marks" hidden><div id="sweep"></div></div>
     <div id="player"><div class="row">
       <button id="play" aria-label="Play" title="Alt+P">▶</button>
       <button id="next" aria-label="Next page" title="Alt+N">⏭</button>
@@ -88,6 +103,8 @@
         <label title="Footer height to ignore, % of the window">Bottom
           <input id="cropBottom" type="number" min="0" max="40" step="1"></label>
         <button id="resetMargins" aria-label="Reset margins" title="Reset margins">↺</button>
+        <select id="highlight" aria-label="Highlight" title="Highlight"></select>
+        <select id="tint" aria-label="Highlight color" title="Highlight color"></select>
         <label title="Show timing, cache and alignment of the last page">
           <input id="diagnostics" type="checkbox">Diagnostics</label>
       </span>
@@ -95,17 +112,24 @@
     </div><div id="diagnosticsText" hidden></div></div>`;
 
   const $ = (id) => root.getElementById(id);
-  const mark = $("mark");
+  const marks = $("marks");
+  const sweep = $("sweep");
   const player = $("player");
   const playButton = $("play");
   const nextButton = $("next");
   const voiceSelect = $("voice");
   const rateSelect = $("rate");
   const autoBox = $("auto");
+  const highlightSelect = $("highlight");
+  const tintSelect = $("tint");
   const diagnosticsBox = $("diagnostics");
   const cropInputs = { cropTop: $("cropTop"), cropBottom: $("cropBottom") };
-  for (const [value, label] of Object.entries(VOICES)) voiceSelect.add(new Option(label, value));
-  for (const [value, label] of Object.entries(RATES)) rateSelect.add(new Option(label, value));
+  for (const [select, options] of [
+    [voiceSelect, VOICES], [rateSelect, RATES],
+    [highlightSelect, logic.HIGHLIGHTS], [tintSelect, logic.TINTS],
+  ]) {
+    for (const [value, label] of Object.entries(options)) select.add(new Option(label, value));
+  }
 
   // Keep Kindle from reacting to clicks and keys meant for the player.
   for (const type of [
@@ -195,6 +219,8 @@
   const audio = new PagePlayer();
   let settings = logic.DEFAULTS;
   let words = []; // boxes in CSS pixels of the window, sorted by start time
+  let groups = null; // lines and spans of `words`, see logic.groupWords
+  let bands = []; // elements of the marker trail, reused between frames
   let anchor = null; // page element the boxes move with, and where it was
   let pageText = ""; // text of the last page read, to notice a failed page turn
   let current = -1;
@@ -243,9 +269,12 @@
     for (const finish of [...waits]) finish();
     audio.unload();
     words = [];
+    groups = null;
     anchor = null;
     current = -1;
-    mark.style.display = "none";
+    marks.hidden = true;
+    for (const band of bands) band.remove();
+    bands = [];
     host.style.visibility = "";
     setStatus("");
     setBusy(false);
@@ -335,8 +364,10 @@
       words = data.words.map((word) => ({
         x: area.left + word.x / scale, y: area.top + word.y / scale,
         w: word.w / scale, h: word.h / scale,
-        start: word.start,
+        text: word.text, start: word.start,
       }));
+      groups = logic.groupWords(words, settings.highlight);
+      marks.classList.toggle("dark", data.dark);
       anchor = foundAnchor;
       audio.load(buffer);
       audio.play(words[resumeAt]?.start ?? 0);
@@ -433,7 +464,7 @@
   /** Offset from window coordinates at capture time to the overlay's own. */
   function overlayOffset() {
     // The overlay is not at 0,0 if the page transforms its root element.
-    const origin = host.getBoundingClientRect();
+    const origin = marks.getBoundingClientRect();
     let x = -origin.left;
     let y = -origin.top;
     if (anchor?.element.isConnected) {
@@ -448,25 +479,36 @@
   function draw() {
     const time = audio.currentTime;
     current = logic.wordAt(words, time);
-    const word = words[current];
-    if (!word) {
-      mark.style.display = "none";
-      return;
-    }
-    // Glide from the previous word on the same line; jump between lines.
-    const before = words[current - 1];
-    const sameLine =
-      before && before.x < word.x && Math.abs(before.y - word.y) < Math.max(before.h, word.h);
-    const from = sameLine ? before : word;
-    const progress = Math.min(1, (time - word.start) / GLIDE_SECONDS);
-    const mix = (key) => from[key] + (word[key] - from[key]) * progress;
-    const pad = 2;
+    marks.hidden = current < 0;
+    if (marks.hidden) return;
+    const highlight = logic.highlightAt(words, groups, current, time);
     const offset = overlayOffset();
-    mark.style.display = "block";
-    mark.style.transform =
-      `translate(${mix("x") + offset.x - pad}px, ${mix("y") + offset.y - pad}px)`;
-    mark.style.width = `${mix("w") + 2 * pad}px`;
-    mark.style.height = `${mix("h") + 2 * pad}px`;
+    place(sweep, highlight.sweep, offset);
+    while (bands.length < highlight.bands.length) {
+      const band = document.createElement("div");
+      band.className = "band";
+      sweep.before(band);
+      bands.push(band);
+    }
+    bands.forEach((band, i) => {
+      band.hidden = i >= highlight.bands.length;
+      if (!band.hidden) place(band, highlight.bands[i], offset);
+    });
+  }
+
+  function place(element, box, offset) {
+    const padX = 3;
+    const padY = box.h * 0.2; // room for the soft edges above and below the letters
+    element.style.transform =
+      `translate(${box.x + offset.x - padX}px, ${box.y + offset.y - padY}px)`;
+    element.style.width = `${box.w + 2 * padX}px`;
+    element.style.height = `${box.h + 2 * padY}px`;
+    element.style.opacity = box.opacity;
+  }
+
+  /** Update the highlight outside of playback, when nothing else redraws it. */
+  function redrawPaused() {
+    if (words.length && audio.paused && !audio.ended) draw();
   }
 
   function tick() {
@@ -487,7 +529,7 @@
   });
   // Fires only when the page played to its end, not on pause or stop.
   audio.addEventListener("ended", () => {
-    mark.style.display = "none";
+    marks.hidden = true;
     if (settings.autoTurn) actions.next();
   });
 
@@ -542,6 +584,16 @@
   $("resetMargins").addEventListener("click", () =>
     setMargins(logic.DEFAULTS.cropTop, logic.DEFAULTS.cropBottom));
 
+  function highlightChanged() {
+    save({ highlight: highlightSelect.value, tint: tintSelect.value });
+    showSettings();
+    if (!words.length) return;
+    groups = logic.groupWords(words, settings.highlight);
+    redrawPaused();
+  }
+  highlightSelect.addEventListener("change", highlightChanged);
+  tintSelect.addEventListener("change", highlightChanged);
+
   diagnosticsBox.addEventListener("change", () => {
     save({ diagnostics: diagnosticsBox.checked });
     showDiagnostics();
@@ -560,6 +612,11 @@
     for (const [key, input] of Object.entries(cropInputs)) {
       input.value = Math.round(settings[key] * 100);
     }
+    highlightSelect.value = settings.highlight;
+    tintSelect.value = settings.tint;
+    for (const tint of Object.keys(logic.TINTS)) {
+      marks.classList.toggle(tint, tint === settings.tint);
+    }
     diagnosticsBox.checked = settings.diagnostics;
     showDiagnostics();
   }
@@ -568,9 +625,7 @@
   // own synthetic page turn.
   const { signal } = lifetime;
   window.addEventListener("resize", unload, { signal });
-  window.addEventListener("scroll", () => {
-    if (words.length && audio.paused && !audio.ended) draw();
-  }, { capture: true, passive: true, signal });
+  window.addEventListener("scroll", redrawPaused, { capture: true, passive: true, signal });
   window.addEventListener("keydown", (event) => {
     if (!event.isTrusted || host.style.display === "none") return;
     // Outside the closed shadow root, events from the player only show its host.

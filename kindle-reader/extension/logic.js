@@ -6,8 +6,15 @@ globalThis.pageReaderLogic = {
     // Kindle's toolbar and footer, as fractions of the window height.
     cropTop: 0.08, cropBottom: 0.08,
     diagnostics: false,
+    highlight: "phrase", tint: "amber",
   },
   MAX_CROP: 0.4,
+  HIGHLIGHTS: { word: "Word", phrase: "Phrase", sentence: "Sentence" },
+  TINTS: { amber: "Amber", sage: "Sage", rose: "Rose" },
+  MAX_WORDS: { phrase: 8, sentence: 30 }, // longer spans are divided
+  MIN_CLAUSE_WORDS: 3, // a comma sooner than this does not end a phrase
+  GLIDE_SECONDS: 0.16,
+  FADE_SECONDS: 0.35,
 
   /** A crop fraction in whole percent within the limits, or `fallback` if not a number. */
   clampCrop(value, fallback) {
@@ -17,13 +24,14 @@ globalThis.pageReaderLogic = {
 
   /** Settings from storage, with defaults for anything missing or invalid. */
   parseSettings(stored, voices, rates) {
-    const { DEFAULTS, clampCrop } = pageReaderLogic;
+    const { DEFAULTS, HIGHLIGHTS, TINTS, clampCrop } = pageReaderLogic;
     const known = (options) => (value, fallback) =>
       typeof value === "string" && Object.hasOwn(options, value) ? value : fallback;
     const flag = (value, fallback) => (typeof value === "boolean" ? value : fallback);
     const parse = {
       voice: known(voices), rate: known(rates), autoTurn: flag,
       cropTop: clampCrop, cropBottom: clampCrop, diagnostics: flag,
+      highlight: known(HIGHLIGHTS), tint: known(TINTS),
     };
     return Object.fromEntries(Object.entries(DEFAULTS).map(
       ([key, fallback]) => [key, parse[key](stored?.[key], fallback)],
@@ -114,5 +122,160 @@ globalThis.pageReaderLogic = {
       else high = middle;
     }
     return low - 1;
+  },
+
+  /**
+   * Group words ({text, x, y, w, h} in reading order) for the highlight.
+   *
+   * Returns `lines` ({top, height}), `spans` ({first, last, bands}) for the mode
+   * "phrase" or "sentence" (none for "word"), and the index of each word's line
+   * and span in `lineOf` and `spanOf`. A span has one band ({line, x, w}) per line.
+   */
+  groupWords(words, mode) {
+    const { lines, lineOf } = pageReaderLogic.groupLines(words);
+    const spans = [];
+    const spanOf = [];
+    const max = pageReaderLogic.MAX_WORDS[mode];
+    if (!max) return { lines, lineOf, spans, spanOf };
+
+    const breaks = pageReaderLogic.findBreaks(words, lines, lineOf);
+    const addSpan = (first, last) => {
+      const count = last - first + 1;
+      if (count > max) {
+        // Prefer a comma in the second half of what fits, else divide evenly.
+        let end = first + max - 1;
+        while (end >= first + max / 2 && !breaks[end]) end--;
+        if (end < first + max / 2) end = first + Math.ceil(count / Math.ceil(count / max)) - 1;
+        addSpan(first, end);
+        addSpan(end + 1, last);
+        return;
+      }
+      const bands = [];
+      for (let i = first; i <= last; i++) {
+        const { x, w } = words[i];
+        const band = bands.at(-1);
+        if (band?.line === lineOf[i]) band.w = Math.max(band.w, x + w - band.x);
+        else bands.push({ line: lineOf[i], x, w });
+        spanOf[i] = spans.length;
+      }
+      spans.push({ first, last, bands });
+    };
+    let first = 0;
+    words.forEach((word, i) => {
+      const isClause = mode === "phrase" && breaks[i] === "clause"
+        && i - first + 1 >= pageReaderLogic.MIN_CLAUSE_WORDS;
+      if (i === words.length - 1 || breaks[i] === "sentence" || isClause) {
+        addSpan(first, i);
+        first = i + 1;
+      }
+    });
+    return { lines, lineOf, spans, spanOf };
+  },
+
+  /** Words are on one line while they move right and overlap it vertically. */
+  groupLines(words) {
+    const lines = [];
+    const lineOf = [];
+    let top;
+    let bottom;
+    words.forEach((word, i) => {
+      const overlap = Math.min(bottom, word.y + word.h) - Math.max(top, word.y);
+      if (i === 0 || word.x < words[i - 1].x
+          || overlap < 0.3 * Math.min(word.h, bottom - top)) {
+        lines.push([]);
+        top = word.y;
+        bottom = word.y + word.h;
+      }
+      top = Math.min(top, word.y);
+      bottom = Math.max(bottom, word.y + word.h);
+      lines.at(-1).push(word);
+      lineOf.push(lines.length - 1);
+    });
+    return {
+      lineOf,
+      lines: lines.map((line) => {
+        // A drop cap must not make the whole line as tall as itself.
+        const limit = 1.6 * pageReaderLogic.median(line.map((word) => word.h));
+        const usual = line.filter((word) => word.h <= limit);
+        const lineTop = Math.min(...usual.map((word) => word.y));
+        const lineBottom = Math.max(...usual.map((word) => word.y + word.h));
+        return { top: lineTop, height: lineBottom - lineTop };
+      }),
+    };
+  },
+
+  /** What ends after each word: "sentence", "clause" or null. */
+  findBreaks(words, lines, lineOf) {
+    const gaps = lines.slice(1).map((line, i) => line.top - lines[i].top - lines[i].height);
+    const usualGap = pageReaderLogic.median(gaps.filter((gap) => gap > 0));
+    const isLargeGap = (line) => {
+      const gap = gaps[line];
+      const { height } = lines[line];
+      return gap > 3 * height || (gap > 0.8 * height && gap > 1.6 * usualGap);
+    };
+    // Marks that belong to the text before them, as in "Quoi ? »".
+    const isTrailing = (text) => /^["'’”»)\].!?…,;:]+$/.test(text);
+
+    let ending = null;
+    return words.map(({ text }, i) => {
+      const core = text.replace(/["'’”»)\]]+$/, "");
+      const isAbbreviation = /^[^\p{L}]*(?:\p{L}|Mr|Mrs|Ms|Dr|Nr|St)\.$/u.test(core);
+      let own = null;
+      if (/[.!?…]$/.test(core) && !isAbbreviation) own = "sentence";
+      else if (/[,;:–—]$/.test(core)) own = "clause";
+      ending = own ?? (isTrailing(text) ? ending : null);
+
+      const next = words[i + 1];
+      if (!next) return ending;
+      if (lineOf[i + 1] !== lineOf[i] && isLargeGap(lineOf[i])) return "sentence";
+      if (isTrailing(next.text)) return null;
+      // "Quoi ? dit-il", "etc. et": the sentence goes on.
+      const goesOn = /^[^\p{L}\p{N}]*\p{Ll}/u.test(next.text);
+      return ending === "sentence" && goesOn ? "clause" : ending;
+    });
+  },
+
+  /** The lower median, or 0 for an empty list. */
+  median(values) {
+    return [...values].sort((a, b) => a - b)[(values.length - 1) >> 1] ?? 0;
+  },
+
+  /**
+   * The highlight at `time`, when `words[index]` is spoken: `sweep`, the box on the
+   * current word, and `bands`, the marker trail from the start of the span up to the
+   * sweep, plus the previous span fading out. Boxes are {x, y, w, h, opacity}.
+   */
+  highlightAt(words, { lines, lineOf, spans, spanOf }, index, time) {
+    const { GLIDE_SECONDS, FADE_SECONDS } = pageReaderLogic;
+    const word = words[index];
+    const line = lineOf[index];
+    const box = (lineIndex, x, w, opacity = 1) =>
+      ({ x, y: lines[lineIndex].top, w, h: lines[lineIndex].height, opacity });
+
+    // Glide from the previous word. At a line start, draw the word from its left edge.
+    const from = lineOf[index - 1] === line ? words[index - 1] : { x: word.x, w: 0 };
+    const next = words[index + 1];
+    const duration = Math.min(GLIDE_SECONDS, next ? 0.6 * (next.start - word.start) : Infinity);
+    const progress = duration > 0 ? Math.min(1, (time - word.start) / duration) : 1;
+    const eased = 1 - (1 - progress) ** 3;
+    const left = from.x + (word.x - from.x) * eased;
+    const right = from.x + from.w + (word.x + word.w - from.x - from.w) * eased;
+    const sweep = box(line, left, right - left);
+
+    const bands = [];
+    const span = spans[spanOf[index]];
+    if (span) {
+      const fade = 1 - (time - words[span.first].start) / FADE_SECONDS;
+      const previous = spans[spanOf[index] - 1];
+      if (previous && fade > 0) {
+        for (const band of previous.bands) bands.push(box(band.line, band.x, band.w, fade));
+      }
+      for (const band of span.bands) {
+        if (band.line > line) break;
+        const w = band.line < line ? band.w : right - band.x;
+        if (w > 0) bands.push(box(band.line, band.x, w));
+      }
+    }
+    return { sweep, bands };
   },
 };

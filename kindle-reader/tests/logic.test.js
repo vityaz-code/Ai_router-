@@ -14,7 +14,7 @@ test("settings: valid values are restored, others fall back", () => {
 
   const saved = {
     voice: "de-DE-KatjaNeural", rate: "+25%", autoTurn: true, cropTop: 0, cropBottom: 0.12,
-    diagnostics: true,
+    diagnostics: true, highlight: "sentence", tint: "rose",
   };
   assert.deepEqual(parse(saved), saved);
   assert.deepEqual(parse({}), logic.DEFAULTS);
@@ -22,7 +22,7 @@ test("settings: valid values are restored, others fall back", () => {
   assert.deepEqual(
     parse({
       voice: "toString", rate: 1, autoTurn: "yes", cropTop: "0.2", cropBottom: NaN,
-      diagnostics: 1,
+      diagnostics: 1, highlight: "toString", tint: "blue",
     }),
     logic.DEFAULTS,
   );
@@ -122,4 +122,132 @@ test("wordAt: the last word that has started", () => {
   assert.deepEqual([0, 0.5, 0.9, 1, 1.9, 9].map((t) => logic.wordAt(words, t)),
     [-1, 0, 0, 2, 2, 3]);
   assert.equal(logic.wordAt([], 1), -1);
+});
+
+// ---------------------------------------------------------------- highlight
+
+/** Lay out lines of text: 10 px per character, 20 px high, 30 px apart. */
+function page(...lines) {
+  const words = [];
+  lines.forEach((line, row) => {
+    const { text, y = row * 30 } = typeof line === "string" ? { text: line } : line;
+    let x = 100;
+    for (const token of text.split(" ")) {
+      words.push({ text: token, x, y, w: token.length * 10, h: 20, start: words.length });
+      x += token.length * 10 + 10;
+    }
+  });
+  return words;
+}
+
+/** The text of each span. */
+function spans(mode, ...lines) {
+  const words = page(...lines);
+  const groups = logic.groupWords(words, mode);
+  assert.deepEqual(groups.spans.flatMap(({ first, last }) =>
+    words.slice(first, last + 1)), words, "spans must cover every word once");
+  words.forEach((_, i) => {
+    const { first, last } = groups.spans[groups.spanOf[i]];
+    assert.ok(first <= i && i <= last);
+  });
+  return groups.spans.map(({ first, last }) =>
+    words.slice(first, last + 1).map((word) => word.text).join(" "));
+}
+
+test("sentences: end at . ! ? … and keep closing marks", () => {
+  assert.deepEqual(
+    spans("sentence", "Il part. Elle reste ! « Pourquoi ? » Oui… Non."),
+    ["Il part.", "Elle reste !", "« Pourquoi ? »", "Oui…", "Non."],
+  );
+});
+
+test("sentences: go on after abbreviations and before lowercase", () => {
+  assert.deepEqual(spans("sentence", "M. Dupont et J. Verne arrivent. Bien."),
+    ["M. Dupont et J. Verne arrivent.", "Bien."]);
+  assert.deepEqual(spans("sentence", "« Quoi ? » dit-il. Rien, etc. et voilà."),
+    ["« Quoi ? » dit-il.", "Rien, etc. et voilà."]);
+});
+
+test("phrases: end at commas, but not after one or two words", () => {
+  assert.deepEqual(
+    spans("phrase", "Enfin, le petit garçon marchait, puis il dormait. Oui."),
+    ["Enfin, le petit garçon marchait,", "puis il dormait.", "Oui."],
+  );
+});
+
+test("multi-line phrase: one band per line, as wide as its words", () => {
+  const words = page("Oui. Le petit garçon", "marchait vers la forêt. Puis");
+  const { lines, spans: [, phrase] } = logic.groupWords(words, "phrase");
+  assert.deepEqual(lines, [{ top: 0, height: 20 }, { top: 30, height: 20 }]);
+  assert.deepEqual(phrase, {
+    first: 1, last: 7,
+    bands: [{ line: 0, x: 150, w: 150 }, { line: 1, x: 100, w: 230 }],
+  });
+});
+
+test("without punctuation: divided evenly within the limit", () => {
+  const text = (count) => Array.from({ length: count }, (_, i) => `mot${i}`).join(" ");
+  const sizes = (mode, count) => spans(mode, text(count)).map((span) => span.split(" ").length);
+  assert.deepEqual(sizes("phrase", 8), [8]);
+  assert.deepEqual(sizes("phrase", 9), [5, 4]);
+  assert.deepEqual(sizes("phrase", 20), [7, 7, 6]);
+  assert.deepEqual(sizes("sentence", 31), [16, 15]);
+});
+
+test("long sentence: divided at a comma if there is one", () => {
+  const text = `${"mot ".repeat(19)}virgule, ${"mot ".repeat(14)}fin.`;
+  assert.deepEqual(spans("sentence", text).map((span) => span.split(" ").length), [20, 15]);
+});
+
+test("large vertical gap: ends a sentence without punctuation", () => {
+  assert.deepEqual(
+    spans("sentence", "Chapitre premier", { text: "Il était une", y: 80 },
+      { text: "fois un roi", y: 110 }, { text: "très vieux", y: 140 }),
+    ["Chapitre premier", "Il était une fois un roi très vieux"],
+  );
+  // Evenly wide line spacing is not a gap.
+  assert.equal(spans("sentence", { text: "un deux", y: 0 }, { text: "trois", y: 60 },
+    { text: "quatre", y: 120 }).length, 1);
+});
+
+test("lines: a drop cap does not stretch its line, a new column is a new line", () => {
+  const words = page("L e petit garçon", "marchait");
+  Object.assign(words[0], { h: 50 });
+  assert.deepEqual(logic.groupLines(words).lines,
+    [{ top: 0, height: 20 }, { top: 30, height: 20 }]);
+  const columns = [...page("a b", "c d"), ...page("e f").map((w) => ({ ...w, x: w.x + 500 }))];
+  assert.deepEqual(logic.groupLines(columns).lineOf, [0, 0, 1, 1, 2, 2]);
+});
+
+test("word mode and an empty page have no spans", () => {
+  assert.deepEqual(logic.groupWords(page("un deux"), "word").spans, []);
+  assert.deepEqual(logic.groupWords([], "phrase"),
+    { lines: [], lineOf: [], spans: [], spanOf: [] });
+});
+
+test("highlight: the trail grows with the sweep, the previous phrase fades", () => {
+  // Words start one second apart.
+  const words = page("Oui. Le petit", "garçon dort.");
+  const groups = logic.groupWords(words, "phrase");
+  const at = (index, time) => logic.highlightAt(words, groups, index, time);
+  const box = (x, y, w) => ({ x, y, w, h: 20, opacity: 1 });
+
+  assert.deepEqual(at(1, 1.9), { sweep: box(150, 0, 20), bands: [box(150, 0, 20)] });
+  assert.deepEqual(at(2, 2.9), { sweep: box(180, 0, 50), bands: [box(150, 0, 80)] });
+  assert.deepEqual(at(3, 3.9),
+    { sweep: box(100, 30, 60), bands: [box(150, 0, 80), box(100, 30, 60)] });
+
+  // Start of a line: drawn from the left edge.
+  assert.equal(at(3, 3).sweep.w, 0);
+  // Mid-glide: between the two words, and the trail ends where the sweep does.
+  const { sweep, bands: [trail] } = at(2, 2.05);
+  assert.ok(sweep.x > 150 && sweep.x < 180);
+  assert.ok(Math.abs(trail.x + trail.w - (sweep.x + sweep.w)) < 1e-9);
+  // Start of a phrase: the previous one is still visible, more faintly.
+  const [fading] = at(1, 1.175).bands;
+  assert.deepEqual({ ...fading, opacity: 1 }, box(100, 0, 40));
+  assert.ok(Math.abs(fading.opacity - 0.5) < 1e-9);
+
+  const plain = logic.highlightAt(words, logic.groupWords(words, "word"), 2, 2.9);
+  assert.deepEqual(plain, { sweep: box(180, 0, 50), bands: [] });
 });

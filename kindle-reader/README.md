@@ -56,6 +56,8 @@ Load the extension: open `chrome://extensions`, turn on **Developer mode**, clic
 | Voice, rate | | Apply at once while playing, from the current word |
 | Auto | | At the end of a page, turn it and keep reading. Off by default |
 | ⚙ Top, Bottom | | Height of Kindle's toolbar and footer to ignore, 0–40% of the window. ↺ resets both to 8% |
+| ⚙ Highlight | | How much the marker trail covers: the current phrase (default), the whole sentence, or only the current word |
+| ⚙ Highlight color | | Amber, sage or rose |
 | ⚙ Diagnostics | | Show details about the last page. Off by default |
 
 On a Mac, `Alt` is `Option`. Shortcuts use the key's position on a US keyboard, work
@@ -64,6 +66,11 @@ All settings are saved in Chrome and restored the next time.
 
 Auto stops when you pause, stop, turn the page yourself or resize the window, and
 when a page cannot be read. The player then shows the reason, if there is one.
+
+The highlight is drawn like a marker pen: a stronger patch moves over the current word
+and leaves a lighter trail from the start of the phrase or sentence. Phrases end at
+punctuation, or after 8 words; sentences are divided after 30. On Kindle's dark theme
+the colors lighten the page instead of darkening it.
 
 The voice also selects the OCR language, so choose one that matches the book.
 Changing the voice or rate during playback continues from the current word.
@@ -176,4 +183,6 @@ network.
 - Arrow keys, Page Up/Down, Kindle's page arrows and window resizing stop playback.
   Other ways of turning the page (swiping, the table of contents) are not
   noticed: use ⏭, or change the voice or rate, to reload.
+- Phrases and sentences follow the recognized punctuation, so a misread period or an
+  unusual abbreviation can end one early.
 - Pages with images, tables or unusual layouts may be read in the wrong order.

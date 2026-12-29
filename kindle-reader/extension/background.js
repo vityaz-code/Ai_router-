@@ -54,7 +54,7 @@ async function readPage(tabId, { id, voice, rate, crop_top, crop_bottom }) {
     );
   }
   if (!body) throw new Error("The server sent an invalid response.");
-  return { ...body, imageWidth: await imageWidth(image) };
+  return { ...body, ...(await inspect(image)) };
 }
 
 /** An error with a `reason` that content.js can act on. */
@@ -62,11 +62,23 @@ function failure(message, reason) {
   return Object.assign(new Error(message), { reason });
 }
 
-async function imageWidth(dataUrl) {
+/** The screenshot's width, and whether the page is dark, for the highlight colors. */
+async function inspect(dataUrl) {
   const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob());
-  const { width } = bitmap;
+  const { width, height } = bitmap;
+  const size = 32;
+  const context = new OffscreenCanvas(size, size).getContext("2d");
+  // The middle of the page, without Kindle's toolbar, footer and side margins.
+  context.drawImage(
+    bitmap, width * 0.2, height * 0.2, width * 0.6, height * 0.6, 0, 0, size, size,
+  );
   bitmap.close();
-  return width;
+  const { data } = context.getImageData(0, 0, size, size);
+  let light = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    light += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+  }
+  return { imageWidth: width, dark: light / (size * size) < 100 };
 }
 
 async function capture(tabId) {
