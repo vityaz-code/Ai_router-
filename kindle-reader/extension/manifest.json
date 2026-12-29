@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Kindle Page Reader",
+  "version": "0.1.0",
+  "description": "Reads the visible Kindle web page aloud and highlights each spoken word.",
+  "minimum_chrome_version": "116",
+  "permissions": ["activeTab", "storage", "scripting"],
+  "host_permissions": ["https://*.amazon.de/*", "http://127.0.0.1:8000/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Show or hide the page reader" }
+}
