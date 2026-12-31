@@ -1,5 +1,5 @@
 const READER_ORIGIN = "https://lesen.amazon.de";
-const ENDPOINT = "http://127.0.0.1:8000/read-page";
+const SERVER = "http://127.0.0.1:8000";
 // Chrome stops a service worker whose fetch takes 30 s to respond. Give up just
 // before that, so the player shows an error instead of hanging.
 const TIMEOUT_MS = 28_000;
@@ -24,17 +24,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true; // keep the channel open for the async response
 });
 
-async function readPage(tabId, { id, voice, rate, crop_top, crop_bottom }) {
+/** With `archive` ({reset, book}), the page is saved for the offline player instead. */
+async function readPage(tabId, { id, voice, rate, crop_top, crop_bottom, archive }) {
   const image = await capture(tabId);
   await chrome.tabs.sendMessage(tabId, { type: "captured", id });
 
   let response;
   try {
-    response = await fetch(ENDPOINT, {
+    response = await fetch(SERVER + (archive ? "/archive/save" : "/read-page"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         image_base64: image.split(",", 2)[1], voice, rate, crop_top, crop_bottom,
+        ...archive,
       }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
@@ -54,7 +56,7 @@ async function readPage(tabId, { id, voice, rate, crop_top, crop_bottom }) {
     );
   }
   if (!body) throw new Error("The server sent an invalid response.");
-  return { ...body, ...(await inspect(image)) };
+  return archive ? body : { ...body, ...(await inspect(image)) };
 }
 
 /** An error with a `reason` that content.js can act on. */

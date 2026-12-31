@@ -1,4 +1,4 @@
-# Kindle Page Reader (step 1 MVP)
+# Kindle Page Reader
 
 A Chrome extension and a local server that read the visible page of
 `lesen.amazon.de` aloud and highlight each spoken word. The highlight is a
@@ -12,7 +12,8 @@ toolbar click -> player on the page -> Play
 ```
 
 OCR runs on your computer. The recognized page text is sent to Microsoft's online
-speech service by `edge-tts`, so an internet connection is required.
+speech service by `edge-tts`, so an internet connection is required. Pages saved in the
+[archive](#offline-archive) can be played without one.
 
 ## Setup
 
@@ -58,6 +59,7 @@ Load the extension: open `chrome://extensions`, turn on **Developer mode**, clic
 | ⚙ Top, Bottom | | Height of Kindle's toolbar and footer to ignore, 0–40% of the window. ↺ resets both to 8% |
 | ⚙ Highlight | | How much the marker trail covers: the current phrase (default), the whole sentence, or only the current word |
 | ⚙ Highlight color | | Amber, sage or rose |
+| ⚙ Archive | | Save this page and the following ones for offline listening, see below |
 | ⚙ Diagnostics | | Show details about the last page. Off by default |
 
 On a Mac, `Alt` is `Option`. Shortcuts use the key's position on a US keyboard, work
@@ -79,6 +81,34 @@ The server keeps the last 64 recognized pages and the last 64 recordings in memo
 each voice and rate of a page is a separate recording. Reading a page again with the
 same settings is almost immediate. A new voice or rate has to be synthesized once.
 Restarting the server clears the cache.
+
+## Offline archive
+
+Save up to 50 pages, then listen to them without Kindle or an internet connection. The
+archive holds screenshots and recordings of your book, so keep it for your own use, and
+check that Amazon's terms and your local law allow such a copy.
+
+1. Open the first page you want, choose the voice and rate, and open **⚙**.
+2. Set the number of pages (1–50) next to **Archive** and press **Start**. The player
+   shows `Archiving 12/50…` while the extension saves a page, turns it and continues.
+   Keep the book tab in front; if you switch tabs, it waits for you.
+3. When it is done, open `http://127.0.0.1:8000/offline`. Only the local server has to
+   be running.
+
+⏹, `Alt+S`, turning the page yourself or resizing the window cancels. Pages saved so far
+stay. To continue, press **Start** on the last archived page or the one after it: new
+pages are added to the archive, and a page with the same text as the last one is not
+saved twice. The archive never holds more than 50 pages. To begin a new one, tick
+**Replace old**, which deletes the old pages once the first new one is ready.
+
+Archiving stops at a page without text and when the page no longer turns, for example at
+the end of the book. To get past a picture, turn the page yourself and press **Start**.
+
+In the offline player, `Space` plays and pauses, `←` and `→` change the page. The rate
+there applies on top of the rate the page was archived with.
+
+The files are in `server/archive`, or in the folder named by the environment variable
+`ARCHIVE_DIR`. To delete them: `curl -X DELETE http://127.0.0.1:8000/archive`.
 
 ## API
 
@@ -106,6 +136,15 @@ Returns `{audio_base64, mime, words, stats}`. Each word is
 
 Errors have a `detail` message: `400` bad image, `422` invalid field or no text on
 the page, `502` speech failed, `503` OCR unavailable.
+
+| Archive endpoint | Meaning |
+| --- | --- |
+| `POST /archive/save` | Same fields as `/read-page`, plus `book` (label for a new archive) and `reset` (delete the old pages first). Returns `{saved, index, count, max_pages}`; `saved` is `false` for a repeated page. `409` if the archive is full |
+| `GET /archive` | `index.json`: `book`, `count`, `max_pages`, `updated_at`, `pages` |
+| `GET /archive/page/{index}` | Words, voice, rate, `dark`, image size, `image_url` and `audio_url`. Boxes are in pixels of the saved image, which has no toolbar or footer |
+| `GET /archive/file/{index}.png`, `.mp3` | The page image or recording |
+| `DELETE /archive` | Delete all archived pages. Other files in the folder stay |
+| `GET /offline` | The offline player |
 
 To use another OCR engine, implement `OCRProvider` in `server/main.py` and assign
 it to `ocr`.

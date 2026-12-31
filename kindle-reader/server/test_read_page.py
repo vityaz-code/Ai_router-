@@ -19,7 +19,9 @@ def screenshot(page="white", header="white"):
     return base64.b64encode(buffer.getvalue()).decode()
 
 
-class ReadPageTest(unittest.IsolatedAsyncioTestCase):
+class ServerTest(unittest.IsolatedAsyncioTestCase):
+    """Replaces OCR and speech, and starts with empty caches."""
+
     def setUp(self):
         self.ocr = mock.AsyncMock()
         self.ocr.recognize.return_value = [main.WordBox("oui", 10, 5, 30, 10)]
@@ -40,6 +42,8 @@ class ReadPageTest(unittest.IsolatedAsyncioTestCase):
     def calls(self):
         return self.ocr.recognize.await_count, self.tts.await_count
 
+
+class ReadPageTest(ServerTest):
     async def test_boxes_are_in_full_screenshot_pixels(self):
         self.assertEqual((await self.read(crop_top=0.1)).words[0].y, 25)
         self.assertEqual((await self.read(crop_top=0.25)).words[0].y, 55)

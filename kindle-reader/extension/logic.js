@@ -7,8 +7,10 @@ globalThis.pageReaderLogic = {
     cropTop: 0.08, cropBottom: 0.08,
     diagnostics: false,
     highlight: "phrase", tint: "amber",
+    archivePages: 50,
   },
   MAX_CROP: 0.4,
+  MAX_ARCHIVE_PAGES: 50, // the server's limit
   HIGHLIGHTS: { word: "Word", phrase: "Phrase", sentence: "Sentence" },
   TINTS: { amber: "Amber", sage: "Sage", rose: "Rose" },
   MAX_WORDS: { phrase: 8, sentence: 30 }, // longer spans are divided
@@ -22,16 +24,22 @@ globalThis.pageReaderLogic = {
     return Math.round(Math.min(pageReaderLogic.MAX_CROP, Math.max(0, value)) * 100) / 100;
   },
 
+  /** A number of pages to archive within the limits, or `fallback` if not a number. */
+  clampPages(value, fallback) {
+    if (!Number.isFinite(value)) return fallback;
+    return Math.min(pageReaderLogic.MAX_ARCHIVE_PAGES, Math.max(1, Math.round(value)));
+  },
+
   /** Settings from storage, with defaults for anything missing or invalid. */
   parseSettings(stored, voices, rates) {
-    const { DEFAULTS, HIGHLIGHTS, TINTS, clampCrop } = pageReaderLogic;
+    const { DEFAULTS, HIGHLIGHTS, TINTS, clampCrop, clampPages } = pageReaderLogic;
     const known = (options) => (value, fallback) =>
       typeof value === "string" && Object.hasOwn(options, value) ? value : fallback;
     const flag = (value, fallback) => (typeof value === "boolean" ? value : fallback);
     const parse = {
       voice: known(voices), rate: known(rates), autoTurn: flag,
       cropTop: clampCrop, cropBottom: clampCrop, diagnostics: flag,
-      highlight: known(HIGHLIGHTS), tint: known(TINTS),
+      highlight: known(HIGHLIGHTS), tint: known(TINTS), archivePages: clampPages,
     };
     return Object.fromEntries(Object.entries(DEFAULTS).map(
       ([key, fallback]) => [key, parse[key](stored?.[key], fallback)],
@@ -59,6 +67,23 @@ globalThis.pageReaderLogic = {
     }
     if (turn) parts.push(`page turn: ${turn}`);
     return parts.join(" · ") || "No page read yet";
+  },
+
+  /**
+   * Progress of an archive run after the server's `reply` to a page. `target` shrinks
+   * if the archive has less room. A page that is already archived does not count.
+   */
+  archiveProgress({ saved, target }, reply) {
+    const total = saved + (reply.saved ? 1 : 0);
+    return { saved: total, target: Math.min(target, total + reply.max_pages - reply.count) };
+  },
+
+  /** The message after an archive run. `error` is what ended it early, if anything. */
+  describeArchive(saved, error) {
+    const pages = saved === 1 ? "1 page" : `${saved} pages`;
+    if (!error) return `Archived ${pages}.`;
+    const reason = error.reason === "not-turned" ? "The page did not turn." : error.message;
+    return `${saved ? `Archived ${pages}, then stopped` : "Nothing archived"}: ${reason}`;
   },
 
   /** The action for a key press: "play", "next", "stop" or null. */

@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Offline player</title>
+<link rel="icon" href="data:,">
+<style>
+  body { margin: 0; background: #e9e7e2; font: 14px system-ui, sans-serif; color: #fff; }
+  #page { position: relative; width: fit-content; margin: 16px auto 76px; }
+  #image { display: block; max-width: calc(100vw - 32px); max-height: calc(100vh - 92px); }
+
+  /* The highlight. Keep the colors the same as in extension/content.js. */
+  #marks {
+    position: absolute; inset: 0; overflow: hidden;
+    pointer-events: none; mix-blend-mode: multiply;
+  }
+  #marks.dark { mix-blend-mode: screen; }
+  #marks.amber { --ink: 255 200 40; }
+  #marks.sage { --ink: 140 205 130; }
+  #marks.rose { --ink: 255 135 165; }
+  #marks div {
+    position: absolute; left: 0; top: 0; will-change: transform, width;
+    background: linear-gradient(
+      transparent, rgb(var(--ink) / var(--strength)) 22% 78%, transparent
+    );
+  }
+  .band { --strength: .42; border-radius: 6px; }
+  #sweep { --strength: .7; border-radius: 5px; }
+  /* Weaker, so that light text keeps its contrast. */
+  .dark .band { --strength: .26; }
+  .dark #sweep { --strength: .32; }
+
+  #player {
+    position: fixed; left: 0; right: 0; bottom: 0; padding: 10px; background: #1f2328;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;
+  }
+  button, select {
+    font: inherit; color: inherit; background: #343a41; border: 0;
+    border-radius: 7px; height: 32px; min-width: 36px; padding: 0 8px; cursor: pointer;
+  }
+  button:disabled, select:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid #ffc400; }
+  label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+  input { margin: 0; accent-color: #ffc400; }
+  [hidden] { display: none !important; }
+  #book { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="page" hidden>
+  <img id="image" alt="Archived page">
+  <div id="marks" hidden><div id="sweep"></div></div>
+</div>
+<div id="player">
+  <span id="book"></span>
+  <button id="previous" aria-label="Previous page" title="←" disabled>⏮</button>
+  <button id="play" aria-label="Play" title="Space" disabled>▶</button>
+  <button id="next" aria-label="Next page" title="→" disabled>⏭</button>
+  <select id="number" aria-label="Page" disabled></select>
+  <label title="Continue with the next page"><input id="auto" type="checkbox" checked>Auto</label>
+  <select id="rate" aria-label="Rate">
+    <option value="0.75">0.75×</option>
+    <option value="0.9">0.9×</option>
+    <option value="1" selected>1×</option>
+    <option value="1.15">1.15×</option>
+    <option value="1.25">1.25×</option>
+    <option value="1.5">1.5×</option>
+    <option value="2">2×</option>
+  </select>
+  <select id="highlight" aria-label="Highlight"></select>
+  <select id="tint" aria-label="Highlight color"></select>
+  <span id="status" role="status"></span>
+</div>
+<script>
+/* extension/logic.js */
+</script>
+<script>
+const logic = globalThis.pageReaderLogic;
+const $ = (id) => document.getElementById(id);
+const image = $("image");
+const marks = $("marks");
+const sweep = $("sweep");
+const audio = new Audio();
+
+let count = 0;
+let number = 0; // the page shown or being loaded
+let page = null; // its data, or null while loading
+let words = []; // boxes in CSS pixels of the displayed image
+let groups = null; // see logic.groupWords
+let bands = []; // elements of the marker trail, reused between frames
+let playing = false; // what the user wants, also while a page is loading
+let frame = 0;
+
+// ---------------------------------------------------------------- settings
+
+for (const [id, options] of [["highlight", logic.HIGHLIGHTS], ["tint", logic.TINTS]]) {
+  for (const [value, label] of Object.entries(options)) $(id).add(new Option(label, value));
+  $(id).value = logic.DEFAULTS[id];
+}
+for (const id of ["rate", "highlight", "tint"]) {
+  const saved = localStorage.getItem(id);
+  if ([...$(id).options].some((option) => option.value === saved)) $(id).value = saved;
+}
+$("auto").checked = localStorage.getItem("auto") !== "false";
+for (const id of ["rate", "highlight", "tint", "auto"]) {
+  $(id).addEventListener("change", () => {
+    localStorage.setItem(id, id === "auto" ? $(id).checked : $(id).value);
+    applySettings();
+  });
+}
+
+function applySettings() {
+  // Loading a page resets playbackRate to defaultPlaybackRate.
+  audio.playbackRate = audio.defaultPlaybackRate = Number($("rate").value);
+  for (const tint of Object.keys(logic.TINTS)) {
+    marks.classList.toggle(tint, tint === $("tint").value);
+  }
+  layout();
+}
+
+// ---------------------------------------------------------------- pages
+
+async function getJson(url) {
+  const response = await fetch(url, { cache: "no-store" });
+  const body = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(body?.detail ?? `Server error ${response.status}`);
+  return body;
+}
+
+async function openPage(target) {
+  number = target;
+  page = null;
+  audio.pause();
+  marks.hidden = true;
+  $("status").textContent = "";
+  showControls();
+  try {
+    const data = await getJson(`/archive/page/${target}`);
+    if (number !== target) return;
+    image.src = data.image_url;
+    await image.decode();
+    if (number !== target) return;
+    audio.src = data.audio_url;
+    page = data;
+    $("page").hidden = false;
+    marks.classList.toggle("dark", data.dark);
+    layout();
+    if (playing) play();
+  } catch (error) {
+    if (number !== target) return;
+    playing = false;
+    $("page").hidden = true;
+    $("status").textContent = error instanceof TypeError
+      ? "Cannot reach the server. Is it running?" : `Cannot open page ${target}: ${error.message}`;
+    showControls();
+  }
+}
+
+function showControls() {
+  $("number").value = number;
+  $("previous").disabled = number <= 1;
+  $("next").disabled = number >= count;
+  $("number").disabled = $("play").disabled = count === 0;
+  $("play").textContent = playing ? "⏸" : "▶";
+  $("play").setAttribute("aria-label", playing ? "Pause" : "Play");
+}
+
+// ---------------------------------------------------------------- playback
+
+async function play() {
+  try {
+    await audio.play();
+  } catch (error) {
+    if (error.name === "AbortError") return; // paused, or another page was opened
+    playing = false;
+    $("status").textContent = `Cannot play: ${error.message}`;
+    showControls();
+  }
+}
+
+function togglePlay() {
+  playing = !playing;
+  showControls();
+  if (!playing) audio.pause();
+  else if (page) play();
+  else openPage(number); // loading, or it failed: try again
+}
+
+const turn = (step) => {
+  if (number + step >= 1 && number + step <= count) openPage(number + step);
+};
+
+audio.addEventListener("play", () => {
+  cancelAnimationFrame(frame);
+  tick();
+});
+audio.addEventListener("pause", () => cancelAnimationFrame(frame));
+audio.addEventListener("ended", () => {
+  marks.hidden = true;
+  if ($("auto").checked && number < count) {
+    turn(1);
+    return;
+  }
+  playing = false;
+  showControls();
+});
+
+$("play").addEventListener("click", togglePlay);
+$("previous").addEventListener("click", () => turn(-1));
+$("next").addEventListener("click", () => turn(1));
+$("number").addEventListener("change", () => openPage(Number($("number").value)));
+document.addEventListener("keydown", (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !count) return;
+  // These keys already have a meaning in a focused control.
+  if (event.target.closest("select, input, button") && event.key !== "ArrowLeft"
+      && event.key !== "ArrowRight" || event.target.closest("select")) return;
+  const action = {
+    " ": togglePlay, ArrowLeft: () => turn(-1), ArrowRight: () => turn(1),
+  }[event.key];
+  if (!action) return;
+  event.preventDefault();
+  if (!event.repeat) action();
+});
+
+// ---------------------------------------------------------------- highlight
+
+/** Convert the boxes to the displayed size of the image. */
+function layout() {
+  if (!page) return;
+  const scale = image.clientWidth / page.image_width;
+  words = page.words.map((word) => ({
+    ...word, x: word.x * scale, y: word.y * scale, w: word.w * scale, h: word.h * scale,
+  }));
+  groups = logic.groupWords(words, $("highlight").value);
+  if (audio.paused && audio.currentTime > 0 && !audio.ended) draw();
+}
+new ResizeObserver(layout).observe(image);
+
+function tick() {
+  draw();
+  frame = requestAnimationFrame(tick);
+}
+
+function draw() {
+  const time = audio.currentTime;
+  const current = page ? logic.wordAt(words, time) : -1;
+  marks.hidden = current < 0;
+  if (marks.hidden) return;
+  const highlight = logic.highlightAt(words, groups, current, time);
+  place(sweep, highlight.sweep);
+  while (bands.length < highlight.bands.length) {
+    const band = document.createElement("div");
+    band.className = "band";
+    sweep.before(band);
+    bands.push(band);
+  }
+  bands.forEach((band, i) => {
+    band.hidden = i >= highlight.bands.length;
+    if (!band.hidden) place(band, highlight.bands[i]);
+  });
+}
+
+function place(element, box) {
+  const padX = 3;
+  const padY = box.h * 0.2; // room for the soft edges above and below the letters
+  element.style.transform = `translate(${box.x - padX}px, ${box.y - padY}px)`;
+  element.style.width = `${box.w + 2 * padX}px`;
+  element.style.height = `${box.h + 2 * padY}px`;
+  element.style.opacity = box.opacity;
+}
+
+// ---------------------------------------------------------------- start
+
+(async () => {
+  applySettings();
+  try {
+    const archive = await getJson("/archive");
+    count = archive.count;
+    $("book").textContent = $("book").title = archive.book;
+    for (const { index } of archive.pages) {
+      $("number").add(new Option(`${index} / ${count}`, index));
+    }
+    if (count) openPage(1);
+    else $("status").textContent = "The archive is empty. Fill it with ⚙ Archive in the extension.";
+  } catch {
+    $("status").textContent = "Cannot reach the server. Is it running?";
+  }
+})();
+</script>
+</body>
+</html>

@@ -5,18 +5,22 @@ import base64
 import binascii
 import hashlib
 import io
+import json
 import os
 import re
 import time
 import unicodedata
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
-from typing import Any, Hashable, Protocol
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Annotated, Any, Hashable, Literal, Protocol
 
 import edge_tts
 import pytesseract
-from fastapi import FastAPI, HTTPException
-from PIL import Image, ImageOps
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse
+from PIL import Image, ImageOps, ImageStat
 from pydantic import BaseModel, Field, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -27,6 +31,9 @@ os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 TICKS_PER_SECOND = 10_000_000  # edge-tts reports time in 100 ns units
 MAX_SKIP = 40  # letters of text that alignment may skip to match the next event
 CACHED_PAGES = 64  # per cache; a page of speech is typically under 1 MB
+MAX_ARCHIVED_PAGES = 50
+HERE = Path(__file__).resolve().parent
+ARCHIVE_DIR = Path(os.environ.get("ARCHIVE_DIR") or HERE / "archive").expanduser()
 
 
 # ---------------------------------------------------------------- OCR
@@ -339,6 +346,84 @@ def image_hash(image: Image.Image) -> str:
     return hashlib.sha256(repr(image.size).encode() + image.tobytes()).hexdigest()
 
 
+# ---------------------------------------------------------------- archive
+
+
+class Archive:
+    """Pages saved on disk for the offline player, numbered from 1.
+
+    index.json is written last, so it only ever lists complete pages.
+    """
+
+    OWN_FILES = re.compile(r"\d{4}\.(png|mp3|json)(\.tmp)?")
+
+    def __init__(self, folder: Path):
+        self.folder = folder
+        self.lock = asyncio.Lock()  # held while the archive is changed
+
+    def path(self, index: int, ext: str) -> Path:
+        return self.folder / "pages" / f"{index:04d}.{ext}"
+
+    def index(self) -> dict:
+        try:
+            return json.loads((self.folder / "index.json").read_text("utf-8"))
+        except FileNotFoundError:
+            return {
+                "book": "", "count": 0, "max_pages": MAX_ARCHIVED_PAGES,
+                "updated_at": None, "pages": [],
+            }
+
+    def page(self, index: int) -> dict:
+        return json.loads(self.path(index, "json").read_text("utf-8"))
+
+    def add(self, book: str, image: Image.Image, audio: bytes, page: dict) -> dict:
+        """Save a page after the last one and return the new index."""
+        content = self.index()
+        number = content["count"] + 1
+        png = io.BytesIO()
+        image.save(png, "PNG")
+        self._write(self.path(number, "png"), png.getvalue())
+        self._write(self.path(number, "mp3"), audio)
+        self._write_json(self.path(number, "json"), page)
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        entry = {key: page[key] for key in ("text_hash", "voice", "rate")}
+        content["pages"].append({"index": number, "saved_at": now} | entry)
+        content |= {
+            "book": content["book"] or book, "count": number,
+            "max_pages": MAX_ARCHIVED_PAGES, "updated_at": now,
+        }
+        self._write_json(self.folder / "index.json", content)
+        return content
+
+    def clear(self) -> None:
+        """Delete the archive's own files only, as ARCHIVE_DIR can be any folder."""
+        (self.folder / "index.json").unlink(missing_ok=True)
+        pages = self.folder / "pages"
+        if pages.is_dir():
+            for file in pages.iterdir():
+                if self.OWN_FILES.fullmatch(file.name):
+                    file.unlink()
+
+    def _write_json(self, path: Path, value: dict) -> None:
+        self._write(path, json.dumps(value, ensure_ascii=False, indent=1).encode())
+
+    def _write(self, path: Path, data: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        draft = path.with_name(path.name + ".tmp")
+        draft.write_bytes(data)
+        draft.replace(path)
+
+
+archive = Archive(ARCHIVE_DIR)
+
+
+def is_dark(page: Image.Image) -> bool:
+    """Same test as inspect() in background.js: the middle of the page is dark."""
+    w, h = page.size
+    middle = page.resize((32, 32), box=(w * 0.2, h * 0.2, w * 0.8, h * 0.8))
+    return ImageStat.Stat(middle.convert("L")).mean[0] < 100
+
+
 # ---------------------------------------------------------------- API
 
 
@@ -357,7 +442,8 @@ class ReadPageRequest(BaseModel):
 
 
 class TimedWord(BaseModel):
-    """Box in pixels of the full, uncropped screenshot; times in seconds."""
+    """Box in pixels, and times in seconds. In /read-page, the pixels are those of
+    the full, uncropped screenshot; in the archive, those of the saved page image."""
 
     text: str
     x: float
@@ -381,6 +467,28 @@ class ReadPageResponse(BaseModel):
     audio_base64: str
     mime: str
     words: list[TimedWord]
+    stats: ReadPageStats
+
+
+class ArchiveSaveRequest(ReadPageRequest):
+    book: str = Field("", max_length=300)  # label for a new archive
+    reset: bool = False  # delete the archived pages first
+
+
+class ArchiveSaveResponse(BaseModel):
+    saved: bool  # False: same text as the last archived page, so not saved again
+    index: int  # the number of the page, or of the one it repeats
+    count: int
+    max_pages: int
+
+
+@dataclass
+class ProcessedPage:
+    image: Image.Image  # without the cropped parts
+    top: int  # pixels cropped from the top
+    text_hash: str
+    words: list[TimedWord]  # in pixels of `image`
+    audio: bytes
     stats: ReadPageStats
 
 
@@ -415,8 +523,7 @@ async def health() -> dict:
     }
 
 
-@app.post("/read-page")
-async def read_page(request: ReadPageRequest) -> ReadPageResponse:
+async def process(request: ReadPageRequest) -> ProcessedPage:
     started = time.perf_counter()
     ocr_ms = tts_ms = None
     image = await asyncio.to_thread(decode_image, request.image_base64)
@@ -460,12 +567,15 @@ async def read_page(request: ReadPageRequest) -> ReadPageResponse:
     times, aligned_count = align(text, spans, boundaries)
     timed = []
     for word, (start, end) in zip(words, times):
-        box = asdict(word) | {"y": word.y + top}
-        timed.append(TimedWord(**box, start=round(start, 3), end=round(end, 3)))
-    return ReadPageResponse(
-        audio_base64=base64.b64encode(audio).decode(),
-        mime="audio/mpeg",
+        timed.append(
+            TimedWord(**asdict(word), start=round(start, 3), end=round(end, 3))
+        )
+    return ProcessedPage(
+        image=page,
+        top=top,
+        text_hash=text_hash,
         words=timed,
+        audio=audio,
         stats=ReadPageStats(
             ocr_ms=ocr_ms,
             tts_ms=tts_ms,
@@ -474,6 +584,111 @@ async def read_page(request: ReadPageRequest) -> ReadPageResponse:
             word_count=word_count,
             aligned_count=aligned_count,
         ),
+    )
+
+
+@app.post("/read-page")
+async def read_page(request: ReadPageRequest) -> ReadPageResponse:
+    page = await process(request)
+    return ReadPageResponse(
+        audio_base64=base64.b64encode(page.audio).decode(),
+        mime="audio/mpeg",
+        words=[word.model_copy(update={"y": word.y + page.top}) for word in page.words],
+        stats=page.stats,
+    )
+
+
+# Websites can show or play files of a local server unless it forbids that.
+# no-cache: after a reset, the same address holds another page.
+PRIVATE = {"Cross-Origin-Resource-Policy": "same-origin", "Cache-Control": "no-cache"}
+
+
+def require_json(content_type: Annotated[str, Header()] = "") -> None:
+    """Browsers let any website send other types without asking the server first."""
+    if content_type.partition(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, "Content-Type must be application/json.")
+
+
+@app.post("/archive/save", dependencies=[Depends(require_json)])
+async def save_to_archive(request: ArchiveSaveRequest) -> ArchiveSaveResponse:
+    async with archive.lock:
+        content = archive.index()
+        if content["count"] >= MAX_ARCHIVED_PAGES and not request.reset:
+            raise HTTPException(409, f"The archive is full ({content['count']} pages).")
+        page = await process(request)
+        pages = content["pages"]
+        saved = request.reset or not pages or pages[-1]["text_hash"] != page.text_hash
+        if saved:
+            metadata = {
+                "text_hash": page.text_hash,
+                "voice": request.voice,
+                "rate": request.rate,
+                "dark": is_dark(page.image),
+                "image_width": page.image.width,
+                "image_height": page.image.height,
+                "words": [word.model_dump() for word in page.words],
+            }
+            try:
+                # Only now, so that an unreadable page does not cost the old archive.
+                if request.reset:
+                    await asyncio.to_thread(archive.clear)
+                content = await asyncio.to_thread(
+                    archive.add, request.book, page.image, page.audio, metadata
+                )
+            except OSError as error:
+                raise HTTPException(500, f"Cannot write the archive: {error}") from error
+    return ArchiveSaveResponse(
+        saved=saved, index=content["count"], count=content["count"],
+        max_pages=MAX_ARCHIVED_PAGES,
+    )
+
+
+@app.get("/archive")
+def get_archive() -> dict:
+    return archive.index()
+
+
+def check_archived(index: int) -> None:
+    if not 1 <= index <= archive.index()["count"]:
+        raise HTTPException(404, f"Page {index} is not in the archive.")
+
+
+@app.get("/archive/page/{index}")
+def get_archived_page(index: int) -> dict:
+    check_archived(index)
+    return archive.page(index) | {
+        "index": index,
+        "image_url": f"/archive/file/{index}.png",
+        "audio_url": f"/archive/file/{index}.mp3",
+    }
+
+
+@app.get("/archive/file/{index}.{ext}")
+def get_archived_file(index: int, ext: Literal["png", "mp3"]) -> FileResponse:
+    check_archived(index)
+    media_type = {"png": "image/png", "mp3": "audio/mpeg"}[ext]
+    return FileResponse(archive.path(index, ext), media_type=media_type, headers=PRIVATE)
+
+
+@app.delete("/archive")
+async def delete_archive() -> dict:
+    async with archive.lock:
+        try:
+            await asyncio.to_thread(archive.clear)
+        except OSError as error:
+            raise HTTPException(500, f"Cannot clear the archive: {error}") from error
+        return archive.index()
+
+
+@app.get("/offline")
+def offline_player() -> HTMLResponse:
+    # The player shares the highlight code with the extension.
+    logic = (HERE.parent / "extension" / "logic.js").read_text("utf-8")
+    page = (HERE / "offline.html").read_text("utf-8")
+    policy = "default-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'"
+    return HTMLResponse(
+        page.replace("/* extension/logic.js */", logic),
+        headers=PRIVATE | {"Content-Security-Policy": policy},
     )
 
 

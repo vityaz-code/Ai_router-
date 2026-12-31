@@ -28,6 +28,10 @@
   // A page can load slowly after the turn: look again before giving up.
   const TURN_ATTEMPTS = 4;
   const TURN_RETRY_MS = 1000;
+  // Pause before each page turn of an archive run. Chrome allows two screenshots
+  // per second, and there is no reason to rush Kindle.
+  const ARCHIVE_DELAY_MS = 700;
+  const OFFLINE_URL = "http://127.0.0.1:8000/offline";
 
   // ------------------------------------------------------------ interface
 
@@ -88,6 +92,7 @@
       #diagnosticsText { margin-top: 6px; font-size: 12px; opacity: .8; }
       #status { max-width: 260px; }
       #status:empty { display: none; }
+      a { color: #ffc400; }
     </style>
     <div id="marks" hidden><div id="sweep"></div></div>
     <div id="player"><div class="row">
@@ -107,6 +112,11 @@
         <select id="tint" aria-label="Highlight color" title="Highlight color"></select>
         <label title="Show timing, cache and alignment of the last page">
           <input id="diagnostics" type="checkbox">Diagnostics</label>
+        <label title="Save this page and the following ones for the offline player">Archive
+          <input id="archivePages" type="number" min="1" max="50" step="1"> pages</label>
+        <label title="Delete the pages archived before">
+          <input id="archiveReplace" type="checkbox">Replace old</label>
+        <button id="archive">Start</button>
       </span>
       <span id="status" role="status"></span>
     </div><div id="diagnosticsText" hidden></div></div>`;
@@ -123,6 +133,8 @@
   const highlightSelect = $("highlight");
   const tintSelect = $("tint");
   const diagnosticsBox = $("diagnostics");
+  const archiveInput = $("archivePages");
+  const archiveButton = $("archive");
   const cropInputs = { cropTop: $("cropTop"), cropBottom: $("cropBottom") };
   for (const [select, options] of [
     [voiceSelect, VOICES], [rateSelect, RATES],
@@ -245,11 +257,13 @@
   }
   const sleep = (ms) => wait((done) => setTimeout(done, ms), clearTimeout);
   const nextFrame = () => wait(requestAnimationFrame, cancelAnimationFrame);
-  const setStatus = (text) => { $("status").textContent = text; };
+  const setStatus = (...content) => $("status").replaceChildren(...content);
 
   function setBusy(value) {
     busy = value;
-    for (const control of [nextButton, voiceSelect, rateSelect]) control.disabled = value;
+    for (const control of [nextButton, voiceSelect, rateSelect, archiveButton]) {
+      control.disabled = value;
+    }
     showPlayButton();
   }
 
@@ -304,8 +318,11 @@
     return { element, left, top };
   }
 
-  /** Returns null if `mine` was cancelled before the screenshot. */
-  async function requestPage(mine) {
+  /**
+   * Send a screenshot to the server, to be read or, with `archive`, to be saved.
+   * Returns null if `mine` was cancelled before the screenshot.
+   */
+  async function requestPage(mine, archive) {
     // Keep the player and the highlight out of the screenshot.
     host.style.visibility = "hidden";
     await nextFrame();
@@ -325,6 +342,7 @@
         voice: settings.voice,
         rate: settings.rate,
         ...logic.cropFor(area, window.innerHeight, settings),
+        archive,
       });
       if (!reply?.ok) {
         const error = new Error(reply?.error ?? "No reply from the extension.");
@@ -350,7 +368,8 @@
         if (mine !== generation) return;
       }
       setStatus("Reading page…");
-      const page = turnFirst ? await requestNewPage(mine) : await requestPage(mine);
+      const isNew = (data) => textOf(data) !== pageText;
+      const page = turnFirst ? await requestNewPage(mine, isNew) : await requestPage(mine);
       if (mine !== generation) return;
 
       const { data, area, foundAnchor, startedAt } = page;
@@ -382,15 +401,52 @@
 
   const textOf = (data) => data.words.map((word) => word.text).join(" ");
 
-  /** Read the page after a turn. Fails if it still shows the previous text. */
-  async function requestNewPage(mine) {
+  /** Save this page and the following ones on the server, for the offline player. */
+  async function archivePages() {
+    if (busy) return;
+    unload();
+    const mine = generation;
+    setBusy(true);
+    let progress = { saved: 0, target: settings.archivePages };
+    let failure = null;
+    const showProgress = () =>
+      setStatus(`Archiving ${progress.saved + 1}/${progress.target}…`);
+    try {
+      const book = document.title.slice(0, 300);
+      showProgress();
+      let page = await requestPage(mine, { reset: $("archiveReplace").checked, book });
+      while (mine === generation) {
+        $("archiveReplace").checked = false; // the next run must not delete this one
+        progress = logic.archiveProgress(progress, page.data);
+        if (progress.saved >= progress.target) break;
+        showProgress();
+        await sleep(ARCHIVE_DELAY_MS);
+        if (mine !== generation) return;
+        await turnPage(mine);
+        if (mine !== generation) return;
+        page = await requestNewPage(mine, (data) => data.saved, { book });
+      }
+    } catch (error) {
+      failure = error;
+    }
+    if (mine !== generation) return;
+    const link = document.createElement("a");
+    Object.assign(link, { href: OFFLINE_URL, textContent: OFFLINE_URL, target: "_blank" });
+    setStatus(`${logic.describeArchive(progress.saved, failure)} Listen at `, link);
+    setBusy(false);
+  }
+
+  /** Request the page after a turn. Fails if `isNew` rejects the server's answer. */
+  async function requestNewPage(mine, isNew, archive) {
     let attempt = 1;
     while (true) {
       try {
-        const page = await requestPage(mine);
-        if (mine !== generation || textOf(page.data) !== pageText) return page;
+        const page = await requestPage(mine, archive);
+        if (mine !== generation || isNew(page.data)) return page;
         if (attempt === TURN_ATTEMPTS) {
-          throw new Error("The page did not turn. Turn it yourself, then press Play.");
+          const error = new Error("The page did not turn. Turn it yourself, then press Play.");
+          error.reason = "not-turned";
+          throw error;
         }
       } catch (error) {
         // Another tab is in front: wait for this one, for as long as it takes.
@@ -584,6 +640,12 @@
   $("resetMargins").addEventListener("click", () =>
     setMargins(logic.DEFAULTS.cropTop, logic.DEFAULTS.cropBottom));
 
+  archiveInput.addEventListener("change", () => {
+    save({ archivePages: logic.clampPages(archiveInput.valueAsNumber, settings.archivePages) });
+    showSettings();
+  });
+  archiveButton.addEventListener("click", archivePages);
+
   function highlightChanged() {
     save({ highlight: highlightSelect.value, tint: tintSelect.value });
     showSettings();
@@ -617,6 +679,7 @@
     for (const tint of Object.keys(logic.TINTS)) {
       marks.classList.toggle(tint, tint === settings.tint);
     }
+    archiveInput.value = settings.archivePages;
     diagnosticsBox.checked = settings.diagnostics;
     showDiagnostics();
   }

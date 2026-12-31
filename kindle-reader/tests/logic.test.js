@@ -1,6 +1,8 @@
 // Run with: node --test tests/*.test.js
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
 
 require("../extension/logic.js");
 const logic = globalThis.pageReaderLogic;
@@ -15,6 +17,7 @@ test("settings: valid values are restored, others fall back", () => {
   const saved = {
     voice: "de-DE-KatjaNeural", rate: "+25%", autoTurn: true, cropTop: 0, cropBottom: 0.12,
     diagnostics: true, highlight: "sentence", tint: "rose",
+    archivePages: 12,
   };
   assert.deepEqual(parse(saved), saved);
   assert.deepEqual(parse({}), logic.DEFAULTS);
@@ -23,6 +26,7 @@ test("settings: valid values are restored, others fall back", () => {
     parse({
       voice: "toString", rate: 1, autoTurn: "yes", cropTop: "0.2", cropBottom: NaN,
       diagnostics: 1, highlight: "toString", tint: "blue",
+      archivePages: "9",
     }),
     logic.DEFAULTS,
   );
@@ -250,4 +254,48 @@ test("highlight: the trail grows with the sweep, the previous phrase fades", () 
 
   const plain = logic.highlightAt(words, logic.groupWords(words, "word"), 2, 2.9);
   assert.deepEqual(plain, { sweep: box(180, 0, 50), bands: [] });
+});
+
+// ---------------------------------------------------------------- archive
+
+test("archive size: whole numbers from 1 to 50", () => {
+  const clamp = (value) => logic.clampPages(value, 20);
+  assert.deepEqual([-3, 0, 1, 12.4, 50, 900].map(clamp), [1, 1, 1, 12, 50, 50]);
+  for (const invalid of [NaN, Infinity, undefined, "9"]) assert.equal(clamp(invalid), 20);
+});
+
+test("archive progress: counts new pages, within the room that is left", () => {
+  const reply = (saved, count) => ({ saved, count, max_pages: 50 });
+  let progress = { saved: 0, target: 3 };
+  progress = logic.archiveProgress(progress, reply(false, 20)); // resumed on the last page
+  assert.deepEqual(progress, { saved: 0, target: 3 });
+  progress = logic.archiveProgress(progress, reply(true, 21));
+  assert.deepEqual(progress, { saved: 1, target: 3 });
+
+  assert.deepEqual(logic.archiveProgress({ saved: 0, target: 50 }, reply(true, 21)),
+    { saved: 1, target: 30 });
+  assert.deepEqual(logic.archiveProgress({ saved: 4, target: 50 }, reply(true, 50)),
+    { saved: 5, target: 5 });
+});
+
+test("archive result: how much was saved, and why it stopped", () => {
+  assert.equal(logic.describeArchive(50), "Archived 50 pages.");
+  assert.equal(logic.describeArchive(1), "Archived 1 page.");
+  assert.equal(
+    logic.describeArchive(7, { reason: "not-turned", message: "Press Play." }),
+    "Archived 7 pages, then stopped: The page did not turn.",
+  );
+  assert.equal(logic.describeArchive(0, new Error("No text found on this page.")),
+    "Nothing archived: No text found on this page.");
+});
+
+test("the offline player has the same highlight colors as the extension", () => {
+  const styles = (file) => {
+    const css = readFileSync(path.join(__dirname, file), "utf8");
+    const start = css.indexOf("#marks.dark");
+    const end = css.indexOf("}", css.indexOf(".dark #sweep"));
+    assert.ok(start > 0 && end > start);
+    return css.slice(start, end).replace(/\s+/g, " ");
+  };
+  assert.equal(styles("../server/offline.html"), styles("../extension/content.js"));
 });
