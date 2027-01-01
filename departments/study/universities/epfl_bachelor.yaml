@@ -1,0 +1,27 @@
+# Записано по выпискам поиска, сами страницы ещё никто не сверял, поэтому verified_on: null.
+version: 1
+name: EPFL
+country: Швейцария
+programme: Bachelor
+intake: 2027
+requirements:
+  - id: french
+    kind: language
+    language: fr
+    level: B2
+    text: Французский B2 для учёбы на Bachelor, рекомендуется C1.
+    source: &criteria
+      url: https://www.epfl.ch/education/admission/admission-2/bachelor-admission-criteria-and-application/
+      retrieved: 2027-01-01
+      verified_on: null
+  - id: bac
+    kind: manual
+    text: Условия для французского bac (spécialités, средний балл) в выписке не нашлись. Прочитай их на странице.
+    source: *criteria
+  - id: releve
+    kind: manual
+    text: Для bac после 2020 года нужен окончательный электронный relevé de notes с QR-кодом, загрузить до 10 июля.
+    source:
+      url: https://www.epfl.ch/education/studies/en/french-baccalaureats-since-2021/
+      retrieved: 2027-01-01
+      verified_on: null

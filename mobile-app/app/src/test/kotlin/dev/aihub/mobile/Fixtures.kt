@@ -169,7 +169,7 @@ class FakeGateway : Dispatcher() {
         fun item(id: String, title: String, missing: String?, attempts: Int) = """{"id":"$id","title":"$title","about":"желания и планы",
             "missing":${missing?.let { "\"$it\"" }},"mastery":${if (attempts > 0) 0.6 else 0.0},"closed":false,"dimensions":{},
             "srs":${if (attempts > 0) """{"interval":2,"due":"2026-12-30","reps":2,"lapses":1}""" else "null"},
-            "engine":{"tier":2,"attempts":$attempts,"hints":0,"latency_ms":null,"error_tags":{}},
+            "engine":{"tier":2,"attempts":$attempts,"hints":0,"latency_ms":null,"error_tags":{}},"gap":"${if (attempts > 0) "fragile" else "unseen"}","gap_dimension":"usage",
             "skill":${skill(id, title, if (attempts > 0) 1 else 0, if (attempts > 0) 14 else 0, attempts > 0)}}"""
         fun language(id: String, name: String, level: String, formats: String) = """{"id":"$id","name":"$name","level":"$level",
             "formats":{$formats},"due":1,"errors_due":2,"errors_total":3,"new_left":3,
@@ -209,6 +209,48 @@ class FakeGateway : Dispatcher() {
             .replace("quiero = я хочу", "глагол").replace("дальше предмет", "предмет")
         replies["GET /v1/study/languages/feed/es"] = feed("$first,$second,$video", "ok")
         replies["GET /v1/study/languages/feed/es/querer"] = feed(first, "disabled")
+        replies["GET /v1/study/languages/feed/es/gaps"] = feed(
+            listOf(second, first).joinToString(",") { it.replace("\"kind\":", "\"gap\":\"fragile\",\"kind\":") }, "disabled",
+        )
+        fun cell(name: String, score: Double?, verified: Int, last: String?, gap: String?) =
+            """{"name":"$name","score":$score,"verified":$verified,"last_verified":${last?.let { "\"$it\"" }},"goal":0.85,"gap":${gap?.let { "\"$it\"" }}}"""
+        fun gap(item: String, title: String, kind: String, dimension: String, cells: String, more: String) =
+            """{"item":"$item","title":"$title","kind":"$kind","dimension":"$dimension","dimensions":[$cells],$more}"""
+        val schoolCells = listOf(
+            cell("terminologie", 0.9, 3, "2026-12-20", null), cell("methode", 0.9, 0, null, "unverified_only"),
+            cell("transfert", null, 0, null, "unseen"), cell("redaction", 0.5, 2, null, "fragile"),
+        ).joinToString(",")
+        val spoken = listOf(
+            cell("exactitude", 0.9, 4, "2026-10-01", "stale_high"), cell("usage", 0.7, 3, "2026-12-20", "fragile"),
+            cell("production", null, 0, null, "unseen"),
+        ).joinToString(",")
+        fun profile(id: String, name: String, level: String, required: String?, gap: Int?) = """{"language":"$id","name":"$name",
+            "course_level":"$level","required_level":${required?.let { "\"$it\"" }},"level_gap":$gap,"goal_source":"default","started":1,"total":2,
+            "dimensions":[$spoken],"counts":{"fragile":1,"unverified_only":0,"stale_high":0,"unseen":1},"gaps":[
+            ${gap("querer", "Quiero + infinitivo", "fragile", "usage", spoken, "\"missing\":null")},
+            ${gap("poder", "¿Puedo…?", "unseen", "exactitude", spoken, "\"missing\":\"querer\"")}]}"""
+        fun need(id: String, kind: String, text: String, status: String, trust: String, more: String = "") = """{"id":"$id","kind":"$kind",
+            "text":"$text","status":"$status","source_url":"https://uni.example/admission","retrieved":"2026-12-01",$trust$more}"""
+        val checked = "\"verification\":\"verified\",\"reason\":null,\"verified_on\":\"2026-12-20\""
+        val unchecked = "\"verification\":\"[UNVERIFIED]\",\"reason\":\"not_checked\",\"verified_on\":null"
+        fun portrait(selected: Boolean) = """{"school":{"target":16.0,"subjects":[{"subject":"maths","name":"Mathématiques","points":14.1,
+            "ready":false,"topics":3,"counts":{"fragile":1,"unverified_only":0,"stale_high":1,"unseen":0},"gaps":[
+            ${gap("derivation", "Dérivation", "fragile", "redaction", schoolCells, "\"test_due\":\"2026-12-30\"")},
+            ${gap("calcul_litteral", "Calcul littéral", "stale_high", "methode", schoolCells, "\"test_due\":null")}]}]},
+            "universities":{"selected":${if (selected) "\"uni\"" else "null"},"catalog":[
+            {"id":"uni","name":"Uni Test","country":"Нидерланды","programme":"BSc Engineering","intake":2027}],
+            "requirements":[${if (!selected) "" else listOf(
+            need("maths", "subject", "Spécialité Mathématiques", "gap", checked,
+                ""","subject":"maths","name":"Mathématiques","points":14.1,"goal":16.0,"goal_source":"own_target","lacks":1.9"""),
+            need("spanish", "language", "Испанский B2", "gap", unchecked,
+                ""","language":"es","name":"Español","level":"B2","course_level":"A1","level_gap":3,"weak_dimensions":["usage"]"""),
+            need("selection", "manual", "Есть отбор", "manual", unchecked),
+        ).joinToString(",")}],
+            "summary":{"met":0,"gap":${if (selected) 2 else 0},"no_data":0,"manual":${if (selected) 1 else 0},"unverified":${if (selected) 2 else 0}}},
+            "languages":[${if (selected) profile("es", "Español", "A1", "B2", 3) else profile("es", "Español", "A1", null, null)},
+            ${profile("fr", "Français", "B2", null, null)},${profile("en", "English", "B1", null, null)}]}"""
+        replies["GET /v1/study/portrait"] = portrait(selected = false)
+        replies["POST /v1/study/portrait/target"] = portrait(selected = true)
         replies["GET /v1/study/languages/feed/fr"] = feed("", "disabled").replace("\"es\"", "\"fr\"").replace("A1", "B2")
         replies["POST /v1/study/languages/feed/animation"] = """{"status":"animation","language":"es","item":"querer","card":$first,
             "answer_check":{"status":"verified","reason":null,"notes":null},"verification":"verified","provider":"claude"}"""

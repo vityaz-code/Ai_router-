@@ -1,0 +1,35 @@
+# Записано по выпискам поиска, сами страницы ещё никто не сверял, поэтому verified_on: null.
+version: 1
+name: TU Delft
+country: Нидерланды
+programme: BSc, большинство инженерных программ
+intake: 2027
+requirements:
+  - id: bac_maths
+    kind: subject
+    subject: maths
+    text: Baccalauréat général со Spécialité Mathématiques (сдана в Première и Terminale). Минимальная оценка в выписке не названа.
+    source: &diploma
+      url: https://www.tudelft.nl/en/education/admission-and-application/bsc-international-diploma/admission-requirements/specific-diploma-requirements
+      retrieved: 2027-01-01
+      verified_on: null
+  - id: bac_physique_chimie
+    kind: subject
+    subject: physique_chimie
+    text: Baccalauréat général со Spécialité Physique-Chimie. Для части программ, например Applied Mathematics, она не нужна.
+    source: *diploma
+  - id: english
+    kind: language
+    language: en
+    text: Хорошее владение английским. Какой экзамен и балл нужны, в выписке нет, смотри сайт.
+    source:
+      url: https://filelist.tudelft.nl/TUDelft/Over_TU_Delft/Organisatie/regelingen/Studenten%20en%20onderwijs/Regeling%20Inschrijving%20en%20Collegegeld_ENGELS_versie%202026%20def.pdf
+      retrieved: 2027-01-01
+      verified_on: null
+  - id: selection
+    kind: manual
+    text: На часть программ есть отбор (numerus fixus), например на Aerospace Engineering. Участие в отборе не означает, что условия приёма выполнены.
+    source:
+      url: https://filelist.tudelft.nl/TUDelft/Onderwijs/Opleidingen/Bachelor/Aerospace_Engineering/Selection_2027_2028_V2/FAQ%20website%2027-28%201.pdf
+      retrieved: 2027-01-01
+      verified_on: null

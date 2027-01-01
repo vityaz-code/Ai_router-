@@ -13,10 +13,12 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
-from statistics import fmean
 from pathlib import Path
+from statistics import fmean
 from typing import TYPE_CHECKING, Any, Literal
+from zoneinfo import ZoneInfo
 
+import gaps
 import telemetry
 import yaml
 from diaries import Diaries, Diary, DiaryDamaged
@@ -385,6 +387,8 @@ class Mastery:
         method: str | None = None,
     ) -> dict:
         node = self.get(subject, concept)
+        zone = ZoneInfo(self.subjects.catalog.student.timezone)
+        node["proof"] = gaps.prove(node, scores, verified, telemetry.now().astimezone(zone).date())
         if method:
             skill = node["methods"].setdefault(method, {"dimensions": {}, "verified": 0})
             for name, score in scores.items():

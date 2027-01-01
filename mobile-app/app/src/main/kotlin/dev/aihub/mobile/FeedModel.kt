@@ -7,6 +7,7 @@ import dev.aihub.core.ApiException
 import dev.aihub.core.Department
 import dev.aihub.core.FeedApi
 import dev.aihub.core.FeedReelItem
+import dev.aihub.core.GAPS
 import dev.aihub.core.LanguageFeed
 
 /** Лента языков. Только в памяти: ни карточки, ни ссылки на телефон не записываются. */
@@ -18,9 +19,11 @@ class FeedModel(app: HubApp) : Model(app) {
         private set
     var items by mutableStateOf<List<FeedReelItem>>(emptyList())
         private set
-    /** Конструкция навыка, который тренируют: его карточки идут первыми. */
+    /** Конструкция навыка, который тренируют: его карточки идут первыми. GAPS - тренируют пробелы. */
     var focus by mutableStateOf<String?>(null)
         private set
+    /** Конструкция, с которой начинается тренировка. */
+    val first get() = if (focus == GAPS) feed?.next?.item else focus
     /** Почему последнее объяснение отклонено. */
     var disputed by mutableStateOf<String?>(null)
         private set

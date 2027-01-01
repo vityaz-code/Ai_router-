@@ -15,6 +15,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import dev.aihub.core.GAPS
+import dev.aihub.core.GapKind
 import dev.aihub.core.Language
 import dev.aihub.core.LanguageItem
 import dev.aihub.core.LanguageStep
@@ -23,18 +25,20 @@ import dev.aihub.core.label
 import dev.aihub.core.percent
 import dev.aihub.core.toMarkdown
 import dev.aihub.mobile.LanguageModel
+import dev.aihub.mobile.PortraitModel
 import java.util.Locale
 
-private val VIEWS = listOf("learn" to "Занятие", "items" to "Конструкции", "skills" to "Навыки", "history" to "История")
+private val VIEWS = listOf("learn" to "Занятие", "profile" to "Профиль", "items" to "Конструкции", "skills" to "Навыки", "history" to "История")
 private val KINDS = mapOf("new" to "Новое", "due" to "Повторение по сроку", "error" to "Возвращаем твою ошибку")
 
 @Composable
-fun LanguagesView(model: LanguageModel, onFeed: (language: String, skill: String?) -> Unit) {
+fun LanguagesView(
+    model: LanguageModel, portrait: PortraitModel, view: String, onView: (String) -> Unit, onFeed: (language: String, skill: String?) -> Unit,
+) {
     LaunchedEffect(Unit) { if (model.overview == null) model.refresh() }
     CountActiveTime(model.timer)
-    var view by remember { mutableStateOf("learn") }
     Choice(model.overview?.languages.orEmpty().map { it.id to it.name }, model.languageId, model::choose)
-    Choice(VIEWS, view) { view = it }
+    Choice(VIEWS, view, onView)
     Status(model)
     val language = model.language
     when (view) {
@@ -45,7 +49,11 @@ fun LanguagesView(model: LanguageModel, onFeed: (language: String, skill: String
         "items" -> language?.items?.let { items ->
             Section("Конструкции") { items.forEach { ItemRow(model, it, items) } }
         }
-        "skills" -> model.overview?.languages?.let { all -> SkillsView(all) { onFeed(it.language, it.item) } }
+        "skills" -> model.overview?.languages?.let { all -> SkillsView(all, onFeed) }
+        "profile" -> LanguageProfileView(portrait, model.languageId, model.busy == null, { onFeed(it, GAPS) }) { item ->
+            model.nextStep(item)
+            onView("learn")
+        }
         else -> {
             if (model.history.isEmpty()) Muted("Здесь появятся задания и ответы по языкам. В историю школы они не попадают.")
             History(model.history, "languages-history.md", model::export)
@@ -155,6 +163,12 @@ private fun Speak(text: String, locale: String) {
     if (failed) Muted("На телефоне нет голоса для этого языка. Его можно добавить в настройках синтеза речи.")
 }
 
+/** «Не проверялось» у каждой новой конструкции ничего не сообщает. */
+private fun gapOf(item: LanguageItem): String? =
+    GapKind.of(item.gap)?.takeIf { it != GapKind.UNSEEN || item.engine.attempts > 0 }?.let { kind ->
+        listOfNotNull(item.gapDimension?.let(::label), kind.label).joinToString(": ")
+    }
+
 @Composable
 private fun ItemRow(model: LanguageModel, item: LanguageItem, items: List<LanguageItem>) = Column {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
@@ -163,6 +177,7 @@ private fun ItemRow(model: LanguageModel, item: LanguageItem, items: List<Langua
     }
     ScaleBar(item.mastery.toFloat())
     Muted(item.about)
+    gapOf(item)?.let { Muted("Пробел: $it") }
     item.missing?.let { id -> Muted("Сначала: ${items.find { it.id == id }?.title ?: id}") }
     item.srs?.let { Muted("Повторить: ${it.due}, срывов: ${it.lapses}") }
     if (item.engine.attempts > 0) Muted(describe(item.engine))

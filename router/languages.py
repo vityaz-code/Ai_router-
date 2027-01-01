@@ -13,6 +13,7 @@ from pathlib import Path
 from statistics import fmean
 from typing import Annotated, Any, Literal
 
+import gaps
 import skills
 import srs
 import telemetry
@@ -147,7 +148,7 @@ def load_packs(root: Path) -> dict[str, Pack]:
             fail("queue must list due, error and new once each")
         seen: set[str] = set()
         for item_id, item in pack.items.items():
-            if not ID.fullmatch(item_id):
+            if not ID.fullmatch(item_id) or item_id == "gaps":  # занято лентой: feed/<язык>/gaps
                 fail(f"bad item id {item_id!r}")
             # Только на уже описанное выше: порядок файла - порядок введения, циклов не бывает.
             if unknown := set(item.requires) - seen:
@@ -651,6 +652,7 @@ class LanguageTutor:
             latency_ms=latency,
             tag=tag,
         )
+        node["proof"] = gaps.prove(node, scores, verified, today)
         for name, score in scores.items():
             old = node["dimensions"].get(name)
             node["dimensions"][name] = telemetry.ema(old, score, verified, hint)
@@ -711,6 +713,22 @@ class LanguageTutor:
             "engine": telemetry.public_engine(node["engine"]),
         }
 
+    def gap_units(self, code: str) -> list[dict[str, Any]]:
+        """Конструкции языка с пробелами по измерениям, в порядке курса."""
+        data, today = self.memory.load(code), self.log.today()
+        units = []
+        for item_id, item in self.packs[code].items.items():
+            node = self.memory.item(data, item_id)
+            proof, plan = gaps.proof_of(node), node["srs"]
+            overdue = bool(plan) and srs.is_due(plan, today)
+            dimensions = [
+                gaps.dimension(name, node["dimensions"].get(name), proof, overdue=overdue)
+                for name in DIMENSIONS
+            ]
+            missing = self.missing(code, data, item_id)
+            units.append(gaps.unit(item_id, item.title, dimensions, missing=missing))
+        return units
+
     def skill(self, code: str, item_id: str, node: dict[str, Any]) -> dict[str, Any]:
         plan = node["srs"]
         due = bool(plan) and srs.is_due(plan, self.log.today())
@@ -724,6 +742,7 @@ class LanguageTutor:
             nodes = {i: self.memory.item(data, i) for i in pack.items}
             cards = [c["srs"] for c in data["cards"].values()]
             plans = [n["srs"] for n in nodes.values() if n["srs"]]
+            lacks = {u["item"]: u for u in self.gap_units(code)}
             languages.append(
                 {
                     "id": code,
@@ -741,6 +760,8 @@ class LanguageTutor:
                             "about": item.about,
                             "missing": self.missing(code, data, i),
                             "skill": self.skill(code, i, nodes[i]),
+                            "gap": lacks[i]["kind"],
+                            "gap_dimension": lacks[i]["dimension"],
                         }
                         | self.public(nodes[i])
                         for i, item in pack.items.items()

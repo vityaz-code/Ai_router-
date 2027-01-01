@@ -44,6 +44,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import dev.aihub.core.AnimationFrame
 import dev.aihub.core.FeedReelItem
+import dev.aihub.core.GAPS
+import dev.aihub.core.GapKind
 import dev.aihub.core.Verification
 import dev.aihub.mobile.FeedModel
 import dev.aihub.mobile.openPage
@@ -69,7 +71,7 @@ fun FeedScreen(model: FeedModel, name: String, onPractice: (FeedReelItem) -> Uni
     val items = model.items
     val pager = rememberPagerState { items.size + 1 }
     // Для навыка ещё нет объяснения: предложение сделать его идёт первой страницей, а не последней.
-    val offerFirst = model.focus != null && items.isNotEmpty() && items.none { it.item == model.focus }
+    val offerFirst = model.first != null && items.isNotEmpty() && items.none { it.item == model.first }
     fun at(page: Int) = items.getOrNull(if (offerFirst) page - 1 else page)
     // Пейджер держится за ключ страницы. С одним ключом «ещё» он после загрузки открыл бы ленту с конца.
     val last = if (items.isEmpty()) "empty" else "more"
@@ -93,12 +95,19 @@ fun FeedScreen(model: FeedModel, name: String, onPractice: (FeedReelItem) -> Uni
         VerticalPager(pager, Modifier.weight(1f), pageSpacing = 12.dp, key = { at(it)?.id ?: last }) { page ->
             val item = at(page)
             when {
-                item == null -> More(model, if (items.isEmpty()) "Лента пока пуста" else if (offerFirst) "Для этого навыка объяснения ещё нет" else "Это всё на сейчас")
+                item == null -> More(model, ending(items.isEmpty(), offerFirst, model.focus))
                 item.animation != null -> Explainer(item, resumed && pager.settledPage == page) { onPractice(item) }
                 else -> Video(item)
             }
         }
     }
+}
+
+private fun ending(empty: Boolean, offerFirst: Boolean, focus: String?) = when {
+    empty -> "Лента пока пуста"
+    !offerFirst -> "Это всё на сейчас"
+    focus == GAPS -> "Для главного пробела объяснения ещё нет"
+    else -> "Для этого навыка объяснения ещё нет"
 }
 
 /** Страница ленты: сверху то, что можно прокрутить, снизу кнопки, которые видны всегда. */
@@ -134,6 +143,7 @@ private fun Explainer(item: FeedReelItem, active: Boolean, onPractice: () -> Uni
         Verdict(Verification.of(item.verification))
         CardTitle(item.title)
         item.skill?.let { SkillBadge(it, item.targetTier) }
+        GapKind.of(item.gap)?.let { Muted("Пробел: ${it.label}") }
         Muted(listOfNotNull(item.level, REASONS[item.kind].takeIf { item.skill?.due != true }, item.provider?.let { "кадры: $it" }).joinToString(" · "))
         if (animated) {
             ScaleBar((index + 1f) / frames.size)

@@ -251,6 +251,26 @@ class ContractTest {
         val event = languages.answer(step, "Texto").skillEvent!!
         assertEquals(Triple("unlocked", 1, card.id), Triple(event.kind, event.skill.tier, event.reel))
         assertEquals(listOf(event.skill), languages.overview().languages.single { it.id == "es" }.unlockedSkills())
+        val portraits = PortraitApi(endpoint, tokens.getValue(Department.STUDY))
+        val before = portraits.portrait()
+        assertNull(before.universities.target)
+        assertEquals(setOf("es", "fr", "en"), before.languages.map { it.language }.toSet())
+        val spanish = before.languages.single { it.language == "es" }
+        assertEquals(3, spanish.dimensions.size)
+        assertTrue(spanish.open.isNotEmpty() && spanish.gaps.none { GapKind.of(it.kind) == GapKind.OTHER })
+        assertTrue(spanish.dimensions.all { it.verified > 0 && it.lastVerified != null })
+        assertEquals(spanish.open.first().item, feeds.feed("es", GAPS).next.item)
+        val chosen = portraits.select("epfl_bachelor")
+        assertEquals("EPFL", chosen.universities.target!!.name)
+        assertEquals("B2", chosen.languages.single { it.language == "fr" }.requiredLevel)
+        for (need in chosen.universities.requirements) { // каталог ещё никто не сверял
+            assertEquals("[UNVERIFIED]" to "not_checked", need.verification to need.reason)
+            assertTrue(need.page != null && need.retrieved in need.provenance)
+        }
+        assertEquals(chosen, portraits.portrait())
+        assertEquals(404, status { portraits.select("nope") })
+        assertNull(portraits.select(null).universities.selected)
+        assertEquals(403, status { PortraitApi(endpoint, tokens.getValue(Department.DAILY)).portrait() })
         assertEquals(403, status { FeedApi(endpoint, tokens.getValue(Department.DAILY)).feed("es") })
         assertEquals(403, status { LanguageApi(endpoint, tokens.getValue(Department.CODING)).overview() })
     }

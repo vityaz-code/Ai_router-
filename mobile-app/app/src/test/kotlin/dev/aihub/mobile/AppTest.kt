@@ -50,6 +50,7 @@ import dev.aihub.core.Form
 import dev.aihub.core.Provider
 import dev.aihub.core.School
 import dev.aihub.core.Token
+import dev.aihub.core.Verification
 import java.io.File
 import java.net.URI
 import java.security.ProviderException
@@ -580,6 +581,8 @@ class AppTest {
         wait("Español · es, навыков: 1")
         wait("Пора повторить")
         wait("14 из 20 XP, подтверждений: 2")
+        wait("Пробел: держится слабо")
+        screen.onAllNodesWithText("Пробелы в ленте").onFirst().assertExists()
         shot("skills")
         click("Занятие")
         click("Вернуться в ленту") // к карточкам этого же навыка
@@ -590,6 +593,59 @@ class AppTest {
         click("Тренировать в ленте")
         until { app.feed.items.map { it.id } == listOf("aaaaaaaaaaaa") }
         assertTrue(app.storage.study.history().isEmpty()) // школа о навыках не знает
+    }
+
+    @Test
+    fun `university target binds the school and the language profile`() {
+        click("Study")
+        wait("Mathématiques")
+        click("Вузы")
+        wait("Выбери вуз")
+        gateway.replies["GET /v1/study/portrait"] = gateway.replies.getValue("POST /v1/study/portrait/target")
+        click("Uni Test")
+        wait("Не хватает: 1,9 из 20")
+        assertEquals("""{"target":"uni"}""", sent("/v1/study/portrait/target"))
+        wait("Записано 2026-12-01, сверено со страницей вуза 2026-12-20.")
+        screen.onAllNodesWithText("Записано 2026-12-01. Со страницей вуза ещё не сверено.").assertCountEquals(2)
+        screen.onAllNodesWithText(Verification.UNVERIFIED.label).assertCountEquals(2)
+        wait("Сверено с источником")
+        screen.onAllNodesWithText(Verification.VERIFIED.label).assertCountEquals(0) // Gemini требования не проверяет
+        wait("Не подтверждено требований: 2 из 3")
+        wait("Это не решение приёмной комиссии")
+        shot("universities")
+
+        click("Языковой профиль")
+        wait("Uni Test требует B2, до него ступеней CEFR: 3.")
+        wait("твой CEFR приложение не измеряет")
+        wait("подтверждений: 4, последнее 2026-10-01")
+        wait("Сначала: Quiero + infinitivo")
+        shot("language-profile")
+        click("Тренировать в ленте")
+        until { app.feed.items.map { it.id } == listOf("bbbbbbbbbbbb", "aaaaaaaaaaaa") }
+        wait("Пробел: держится слабо")
+        shot("feed-gaps")
+        screen.runOnUiThread { screen.activity.onBackPressedDispatcher.onBackPressed() }
+
+        click("Вузы")
+        click("Пробелы предмета")
+        wait("оформление: держится слабо")
+        wait("Контрольная: 2026-12-30")
+        press("Оценки: Dérivation")
+        wait("подтверждений: 2, дата неизвестна")
+        shot("school-gaps")
+        requests()
+        press("Заниматься: Dérivation")
+        until { app.study.step != null && app.study.busy == null }
+        assertEquals("""{"subject":"maths","concept":"derivation"}""", sent("/v1/study/step"))
+    }
+
+    @Test
+    fun `older server without a portrait is named`() {
+        gateway.failures["GET /v1/study/portrait"] = 404
+        click("Study")
+        wait("Mathématiques")
+        click("Вузы")
+        wait("На сервере ещё нет портрета")
     }
 
     @Test

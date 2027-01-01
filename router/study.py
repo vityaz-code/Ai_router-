@@ -4,18 +4,16 @@ from datetime import date
 from datetime import date as date_type  # в моделях есть поле date
 from typing import Annotated, Any, ClassVar, Literal
 
-from dispatch import Dispatcher
 from fastapi import APIRouter, Header
 from fastapi.responses import PlainTextResponse
 from metering import DEPENDENCIES, Hex, Id, Latency, Meter, ReservationId, Text
 from pydantic import Field, model_validator
-from settings import Settings, StrictModel
-from state import Reservation, State
+from settings import StrictModel
+from state import Reservation
 from study_adaptive import ERROR_TAGS, Activity, Choice, Tutor
 from study_modes import Boss, skill_tree
 from study_readiness import Readiness
 from study_sync import Sync
-from telemetry import Log
 
 MAX_LESSONS = 200
 ErrorTag = Literal[tuple(ERROR_TAGS)]
@@ -145,13 +143,10 @@ class GradeRequest(StrictModel):
         return self
 
 
-def study_router(
-    settings: Settings, dispatcher: Dispatcher, state: State, sync: Sync, log: Log
-) -> APIRouter:
+def study_router(tutor: Tutor, sync: Sync, readiness: Readiness) -> APIRouter:
+    settings, state = tutor.settings, tutor.state
     subjects, graphs, mastery = sync.subjects, sync.graphs, sync.mastery
-    tutor = Tutor(settings, dispatcher, state, subjects, graphs, mastery, log, sync.cours)
     boss = Boss(tutor)
-    readiness = Readiness(tutor, sync)
     meter = Meter(settings, state)
     router = APIRouter(dependencies=DEPENDENCIES)
 
@@ -245,7 +240,7 @@ def study_router(
     @router.get("/v1/study/telemetry")
     async def show_telemetry():
         """Всё, по чему движок принимает решения."""
-        return log.public(graphs.formats)
+        return tutor.log.public(graphs.formats)
 
     def choose(body: StepRequest) -> Choice:
         return tutor.choose(body.subject, body.concept, body.activity, body.ignore_fatigue)

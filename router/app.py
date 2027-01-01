@@ -20,17 +20,20 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from language_feed import feed_router, load_feed_config
 from languages import LanguageTutor, language_router
+from portrait import Portrait, portrait_router
 from providers import Prompt, Started, Text
 from pydantic import BaseModel, ConfigDict, Field
 from secret_store import SecretStore
 from settings import FACT_CHECK, load_settings
 from state import Reservation, State, today
 from study import study_router
-from study_adaptive import Graphs, Mastery
+from study_adaptive import Graphs, Mastery, Tutor
 from study_connectors import load_connectors
+from study_readiness import Readiness
 from study_subjects import Subjects
 from study_sync import Sync
 from telemetry import Log
+from universities import FolderCatalog
 from video_search import load_search
 
 KEEPALIVE_SECONDS = 15
@@ -232,11 +235,18 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
         school.sync = Sync(subjects, graphs, Mastery(subjects), connectors)
         timezone = subjects.catalog.student.timezone
         journal = settings.data_dir / "telemetry"
-        app.include_router(
-            study_router(
-                settings, dispatcher, state, school.sync, Log(journal / "school.json", timezone)
-            )
+        teacher = Tutor(
+            settings,
+            dispatcher,
+            state,
+            subjects,
+            graphs,
+            school.sync.mastery,
+            Log(journal / "school.json", timezone),
+            school.sync.cours,
         )
+        readiness = Readiness(teacher, school.sync)
+        app.include_router(study_router(teacher, school.sync, readiness))
         # Языкам не передаётся ничего школьного: ни предметы, ни граф, ни источники.
         journal = Log(journal / "languages.json", timezone)
         tutor = LanguageTutor(settings, dispatcher, state, journal)
@@ -245,6 +255,9 @@ def create_app(env: Mapping[str, str] = os.environ) -> FastAPI:
         search = load_search(env, feed.tiktok.provider)
         log.info("video search: %s", search.name if search else "off")
         app.include_router(feed_router(tutor, feed, search))
+        levels = {code: language.cefr for code, language in feed.languages.items()}
+        catalog = FolderCatalog(settings.department_dir / "universities")
+        app.include_router(portrait_router(Portrait(readiness, tutor, levels, catalog)))
     app.include_router(admin_router(providers, school))
 
     def parse_call(

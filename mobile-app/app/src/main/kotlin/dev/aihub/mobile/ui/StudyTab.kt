@@ -37,24 +37,32 @@ import dev.aihub.core.percent
 import dev.aihub.core.toMarkdown
 import dev.aihub.mobile.FeedModel
 import dev.aihub.mobile.LanguageModel
+import dev.aihub.mobile.PortraitModel
 import dev.aihub.mobile.StudyModel
 import dev.aihub.mobile.hubApp
 
-private val TRACKS = listOf(LensItem(false, "Лицей"), LensItem(true, "Языки"))
-private val VIEWS = listOf("learn" to "Занятие", "ready" to "Готовность", "map" to "Карта", "school" to "Школа", "history" to "История")
+private const val LYCEE = "lycee"
+private const val UNI = "universities"
+private const val LANGUAGES = "languages"
+private val TRACKS = listOf(LensItem(LYCEE, "Лицей"), LensItem(UNI, "Вузы"), LensItem(LANGUAGES, "Языки"))
+private val VIEWS = listOf("learn" to "Занятие", "ready" to "Готовность", "gaps" to "Пробелы", "map" to "Карта", "school" to "Школа", "history" to "История")
 private const val BOSS = "boss"
 private val ACTIVITIES = listOf(STANDARD to "Шаг", FLAW_HUNT to "Найти ошибку", RAID to "Рейд", BOSS to "Контрольная")
 
 @Composable
-fun StudyTab(model: StudyModel, languages: LanguageModel, feed: FeedModel) = Box(Modifier.fillMaxSize()) {
-    StudyPage(model, languages, feed)
+fun StudyTab(model: StudyModel, languages: LanguageModel, feed: FeedModel, portrait: PortraitModel) = Box(Modifier.fillMaxSize()) {
+    StudyPage(model, languages, feed, portrait)
     val place = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp).padding(bottom = LocalDock.current + 12.dp)
     SkillNews(languages.news, place) { languages.news = null }
 }
 
 @Composable
-private fun StudyPage(model: StudyModel, languages: LanguageModel, feed: FeedModel) {
-    var foreign by rememberSaveable { mutableStateOf(false) }
+private fun StudyPage(model: StudyModel, languages: LanguageModel, feed: FeedModel, portrait: PortraitModel) {
+    var track by rememberSaveable { mutableStateOf(LYCEE) }
+    // Из вуза можно попасть сразу к пробелам предмета и к профилю языка.
+    var view by rememberSaveable { mutableStateOf("learn") }
+    var languageView by rememberSaveable { mutableStateOf("learn") }
+    val foreign = track == LANGUAGES
     (if (foreign) languages.diary else model.diary)?.let { diary ->
         DiaryPage(diary, if (foreign) languages else model, { if (foreign) languages.diary = null else model.diary = null })
         return
@@ -68,21 +76,28 @@ private fun StudyPage(model: StudyModel, languages: LanguageModel, feed: FeedMod
         }
         return
     }
-    val level = model.level.takeIf { it.isNotEmpty() }?.let { "Программа Франции, $it" }
+    val level = if (track == UNI) "Требования и разрыв с ними" else model.level.takeIf { it.isNotEmpty() }?.let { "Программа Франции, $it" }
     Page("Study", if (foreign) "Отдельно от школы, со своим лимитом" else level) {
-        HapticLensTabs(TRACKS, foreign, Modifier.fillMaxWidth(), fill = true) { foreign = it }
-        if (foreign) LanguagesView(languages, feed::open) else School(model)
+        HapticLensTabs(TRACKS, track, Modifier.fillMaxWidth(), fill = true) { track = it }
+        when (track) {
+            LANGUAGES -> LanguagesView(languages, portrait, languageView, { languageView = it }, feed::open)
+            UNI -> UniversitiesView(portrait, onSubject = { view = "gaps"; track = LYCEE }) {
+                languages.choose(it)
+                languageView = "profile"
+                track = LANGUAGES
+            }
+            else -> School(model, portrait, view) { view = it }
+        }
     }
 }
 
 @Composable
-private fun School(model: StudyModel) {
+private fun School(model: StudyModel, portrait: PortraitModel, view: String, onView: (String) -> Unit) {
     var boss by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (model.subjects == null) model.refresh() }
     CountActiveTime(model.timer)
-    var view by rememberSaveable { mutableStateOf("learn") }
     val waiting = model.quarantine.size
-    Choice(VIEWS.map { (id, name) -> id to if (id == "school" && waiting > 0) "$name · $waiting" else name }, view) { view = it }
+    Choice(VIEWS.map { (id, name) -> id to if (id == "school" && waiting > 0) "$name · $waiting" else name }, view, onView)
     Status(model)
     when (view) {
         "learn" -> Learn(model, boss) { boss = it }
@@ -92,13 +107,19 @@ private fun School(model: StudyModel) {
                 TreeView(model, subject) { concept ->
                     model.nextStep(subject.id, concept, STANDARD)
                     boss = false
-                    view = "learn" // готовый шаг появится там
+                    onView("learn") // готовый шаг появится там
                 }
             }
         }
         "ready" -> ReadinessView(model) { exam ->
             boss = exam
-            view = "learn"
+            onView("learn")
+        }
+        "gaps" -> SchoolGaps(portrait, model.busy == null) { subject, concept ->
+            model.subjectId = subject
+            model.nextStep(subject, concept, STANDARD)
+            boss = false
+            onView("learn")
         }
         "school" -> Sources(model)
         else -> {

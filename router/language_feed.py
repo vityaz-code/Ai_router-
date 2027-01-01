@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import gaps
 import skills
 import srs
 import telemetry
@@ -226,15 +227,35 @@ class Feed:
 
     # --- лента ---
 
-    async def show(self, code: str, focus: str | None = None) -> dict[str, Any]:
-        """Моделей не вызывает и квоту не тратит. focus - навык, карточки которого идут первыми."""
+    def open_gaps(self, code: str) -> dict[str, dict[str, Any]]:
+        """Пробелы, которыми уже можно заниматься, важные первыми. Закрытое по i+1 пропускается."""
+        ranked = gaps.rank([u for u in self.tutor.gap_units(code) if not u["missing"]])
+        return {unit["item"]: unit for unit in ranked}
+
+    async def show(
+        self, code: str, focus: str | None = None, train: bool = False
+    ) -> dict[str, Any]:
+        """Моделей не вызывает и квоту не тратит.
+
+        train - тренировка: первыми идут карточки навыка focus (без него - главного пробела),
+        затем остальные пробелы по важности.
+        """
+        lacks = self.open_gaps(code)
+        if train and focus is None:
+            focus = next(iter(lacks), None)
         following = self.target(code, focus)
         status = await self._refresh_videos(code)
         data, kinds = self._load(code), self.priorities(code)
-        if focus:
-            kinds = dict(sorted(kinds.items(), key=lambda entry: entry[0] != following))
+        if train:
+            places = {item: place for place, item in enumerate(lacks)}
+
+            def order(entry: tuple[str, str]) -> tuple[bool, int]:
+                return entry[0] != following, places.get(entry[0], len(places))
+
+            kinds = dict(sorted(kinds.items(), key=order))
         animations = [
-            self._public(code, data["animations"][i]) | {"kind": kinds[i]}
+            self._public(code, data["animations"][i])
+            | {"kind": kinds[i], "gap": lacks[i]["kind"] if i in lacks else None}
             for i in kinds
             if i in data["animations"] and remaining(data["animations"][i]) > 0
         ]
@@ -413,9 +434,13 @@ def feed_router(tutor: LanguageTutor, config: FeedConfig, search: VideoSearch | 
     async def show(language: Code):
         return await feed.show(language)
 
+    @router.get("/v1/study/languages/feed/{language}/gaps")
+    async def practice_gaps(language: Code):
+        return await feed.show(language, train=True)
+
     @router.get("/v1/study/languages/feed/{language}/{item}")
     async def practice(language: Code, item: str):
-        return await feed.show(language, item)
+        return await feed.show(language, item, train=True)
 
     @router.post("/internal/study/languages/feed/animation/reserve")
     async def reserve_for_burst(body: AnimationRequest, x_quota_ceiling: Annotated[int, Header()]):

@@ -64,6 +64,8 @@ data class SkillUnlockEvent(
     }
 }
 
-/** Открытые навыки: сначала те, что пора повторить, затем высокие ступени. */
+/** Открытые навыки: сначала с важными пробелами, затем те, что пора повторить, затем высокие ступени. */
 fun Language.unlockedSkills(): List<SkillNode> =
-    items.mapNotNull { it.skill }.filter { it.unlocked }.sortedWith(compareBy({ !it.due }, { -it.tier }, { -it.xp }))
+    items.mapNotNull { item -> item.skill?.takeIf { it.unlocked }?.let { item.gap to it } }
+        .sortedWith(compareBy({ GapKind.of(it.first)?.ordinal ?: GapKind.entries.size }, { !it.second.due }, { -it.second.tier }, { -it.second.xp }))
+        .map { it.second }

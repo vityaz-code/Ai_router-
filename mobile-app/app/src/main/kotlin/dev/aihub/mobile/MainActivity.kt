@@ -121,7 +121,7 @@ fun Hub(app: HubApp) {
                         target != null -> AccountsScreen(app.accounts, app.connection, target) { platform = null }
                         linked -> ConnectionScreen(app.connection, app.accounts, onPlatform = { settings = true; platform = it }) { settings = false }
                         tab == Department.CODING -> CodingTab(app.coding)
-                        tab == Department.STUDY -> StudyTab(app.study, app.languages, app.feed)
+                        tab == Department.STUDY -> StudyTab(app.study, app.languages, app.feed, app.portrait)
                         else -> DailyTab(app.daily)
                     }
                 }

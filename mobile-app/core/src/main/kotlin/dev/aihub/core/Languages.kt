@@ -19,6 +19,8 @@ data class LanguageItem(
     val srs: SrsState? = null, // null - ещё не начато
     val engine: Engine,
     val skill: SkillNode? = null, // null - сервер старше навыков
+    val gap: String? = null, // главный пробел, см. GapKind
+    @SerialName("gap_dimension") val gapDimension: String? = null,
 )
 
 @Serializable

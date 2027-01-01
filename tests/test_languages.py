@@ -55,7 +55,7 @@ async def overview(hub, code):
 # --- изоляция ---
 
 
-@pytest.mark.parametrize("module", ["languages", "language_feed", "skills", "video_search"])
+@pytest.mark.parametrize("module", ["languages", "language_feed", "skills", "video_search", "gaps", "srs"])
 def test_module_does_not_know_the_school(module):
     tree = ast.parse((ROOT / "router" / f"{module}.py").read_text())
     names = {
@@ -65,6 +65,7 @@ def test_module_does_not_know_the_school(module):
         for alias in [getattr(node, "module", None), *(a.name for a in node.names)]
     }
     assert not names & {
+        "portrait", "universities", "study_readiness", "study_cours",
         "study_sync", "study_connectors", "study_subjects", "study_modes", "Subjects", "Graphs",
         "Mastery", "Tutor", "Sync",
     }  # fmt: skip

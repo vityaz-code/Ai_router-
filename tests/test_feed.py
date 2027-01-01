@@ -87,7 +87,7 @@ async def test_animation_is_checked_cached_and_metered(feed, mock):
 
     shown = await show(hub)
     (card,) = shown["items"]
-    assert card == result["card"] | {"kind": "new", "ttl_seconds": card["ttl_seconds"]}
+    assert card == result["card"] | {"kind": "new", "gap": "unseen", "ttl_seconds": card["ttl_seconds"]}
     assert (card["type"], card["item"], card["level"]) == (
         "animation_spec",
         "ser_presentarse",

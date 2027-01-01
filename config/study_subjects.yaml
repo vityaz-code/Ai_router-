@@ -21,6 +21,10 @@ low_grade_ratio: 0.5
 # (terminologie, methode, transfert, redaction) не ниже. Оценка ниже цели усиливает практику темы.
 target_grade: 16.0
 
+# Через сколько дней после последнего проверенного ответа высокий уровень темы считается
+# устаревшим (пробел stale_high в портрете). У языков вместо этого свои интервалы повторений.
+review_days: 30
+
 levels: [sixieme, cinquieme, quatrieme, troisieme, seconde, premiere, terminale]
 
 tracks:

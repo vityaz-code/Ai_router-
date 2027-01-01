@@ -34,6 +34,7 @@ class Catalog(StrictModel):
     student: Student
     low_grade_ratio: float = Field(gt=0, lt=1)
     target_grade: float = Field(default=16.0, gt=0, le=20)  # цель ученика, из 20
+    review_days: int = Field(default=30, ge=1, le=365)  # через сколько дней тему пора освежить
     levels: list[str]
     tracks: dict[str, str]
     subjects: dict[str, Subject]

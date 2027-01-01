@@ -21,6 +21,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import dev.aihub.core.GAPS
+import dev.aihub.core.GapKind
 import dev.aihub.core.Language
 import dev.aihub.core.SkillNode
 import dev.aihub.core.SkillUnlockEvent
@@ -32,19 +34,23 @@ private const val NEWS_MILLIS = 5_000L
 
 /** Открытые навыки всех языков. */
 @Composable
-fun SkillsView(languages: List<Language>, onPractice: (SkillNode) -> Unit) {
+fun SkillsView(languages: List<Language>, onPractice: (language: String, item: String) -> Unit) {
     val unlocked = languages.map { it to it.unlockedSkills() }
     if (unlocked.all { it.second.isEmpty() }) Section("Навыки") {
         Text("Пока ни одного.")
         Muted("Навык открывается, когда Gemini подтвердил удачный ответ. Просмотр ленты и непроверенные ответы XP не дают.")
     }
     for ((language, skills) in unlocked) if (skills.isNotEmpty()) Section("${language.name} · ${language.id}, навыков: ${skills.size}") {
-        skills.forEach { skill -> SkillRow(skill) { onPractice(skill) } }
+        val gaps = language.items.associate { it.id to GapKind.of(it.gap) }
+        if (gaps.values.any { it != null }) {
+            Secondary("Пробелы в ленте", description = "Тренировать пробелы в ленте: ${language.name}") { onPractice(language.id, GAPS) }
+        }
+        skills.forEach { skill -> SkillRow(skill, gaps[skill.item]) { onPractice(skill.language, skill.item) } }
     }
 }
 
 @Composable
-private fun SkillRow(skill: SkillNode, onPractice: () -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+private fun SkillRow(skill: SkillNode, gap: GapKind?, onPractice: () -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
         Text(skill.title, Modifier.weight(1f).alignByBaseline())
         Muted(skill.rank, Modifier.alignByBaseline())
@@ -53,6 +59,7 @@ private fun SkillRow(skill: SkillNode, onPractice: () -> Unit) = Column(vertical
     Muted(experience(skill) + ", подтверждений: ${skill.evidence}")
     skill.verification?.let { Verdict(Verification.of(it)) }
     if (skill.unverified > 0) Muted("Ответов без проверки: ${skill.unverified}, XP за них нет.")
+    gap?.let { Muted("Пробел: ${it.label}") }
     if (skill.due) Text("Пора повторить", color = Signals.warn, style = MaterialTheme.typography.bodyMedium)
     Action("Тренировать в ленте", description = "Тренировать в ленте: ${skill.title}", onClick = onPractice)
 }

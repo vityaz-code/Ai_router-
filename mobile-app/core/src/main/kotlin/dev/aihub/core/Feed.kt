@@ -43,6 +43,7 @@ data class FeedReelItem(
     @SerialName("skill_id") val skillId: String? = null,
     @SerialName("target_tier") val targetTier: Int? = null,
     val skill: SkillNode? = null,
+    val gap: String? = null, // вид пробела, см. GapKind
 ) {
     /** Неизвестный тип, новая версия кадров или ссылка не на видео TikTok - карточка не показывается. */
     val supported: Boolean
@@ -103,13 +104,16 @@ data class AnimationResult(
     val verification: String,
 )
 
+/** Вместо конструкции: первыми идут карточки самых важных пробелов, какие - решает сервер. */
+const val GAPS = "gaps"
+
 class FeedApi(endpoint: Endpoint, token: Token) {
     private val gateway = Gateway(endpoint, Department.STUDY, token)
 
     @Serializable
     private data class AnimationRequest(val language: String, val item: String? = null)
 
-    /** focus - конструкция навыка, карточки которого нужны первыми. */
+    /** focus - конструкция навыка, карточки которого нужны первыми, или GAPS. */
     suspend fun feed(language: String, focus: String? = null): LanguageFeed =
         ApiJson.decodeFromString(gateway.get(*listOfNotNull("v1", "study", "languages", "feed", language, focus).toTypedArray()))
 

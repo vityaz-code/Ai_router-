@@ -65,7 +65,7 @@ APIS = {
     ),
     "study": DepartmentApi(
         re.compile(
-            rf"subjects|sync|quarantine|cours|readiness|grades|step|hint|answer|boss|boss/answer|telemetry|tree/{NAME}"
+            rf"subjects|sync|quarantine|cours|readiness|grades|step|hint|answer|boss|boss/answer|telemetry|portrait|portrait/target|tree/{NAME}"
             rf"|diaries/{NAME}/{NAME}"
             rf"|languages|languages/(step|hint|answer)|languages/diaries/(es|fr|en)/{NAME}"
             rf"|languages/feed/(es|fr|en|animation)|languages/feed/(es|fr|en)/{NAME}"

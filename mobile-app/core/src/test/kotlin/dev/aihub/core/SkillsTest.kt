@@ -57,6 +57,15 @@ class SkillsTest {
     }
 
     @Test
+    fun `skills with important gaps come first`() {
+        val engine = Engine(1, 0, 0, null, emptyMap())
+        val kinds = listOf("a" to null, "b" to "stale_high", "c" to "unseen", "d" to "fragile", "e" to "later")
+        val items = kinds.map { (id, gap) -> LanguageItem(id, "", "", null, 0.0, false, null, engine, node(id, due = id == "a"), gap) }
+        val language = Language("es", "Español", "", emptyMap(), 0, 0, 0, 0, items)
+        assertEquals(listOf("d", "b", "c", "e", "a"), language.unlockedSkills().map { it.item })
+    }
+
+    @Test
     fun `older server without skills is still understood`() {
         val item = ApiJson.decodeFromString<LanguageItem>(
             """{"id":"querer","title":"","about":"","mastery":0.6,"closed":false,"engine":{"tier":1,"attempts":0,"hints":0,"latency_ms":null,"error_tags":{}}}""",

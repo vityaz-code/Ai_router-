@@ -36,6 +36,7 @@ open class HubApp : Application() {
     val study by lazy { StudyModel(this) }
     val languages by lazy { LanguageModel(this) }
     val feed by lazy { FeedModel(this) }
+    val portrait by lazy { PortraitModel(this) }
     val daily by lazy { DailyModel(this) }
 
     /** Идёт стирание: новые запросы не начинаются. Меняется только в главном потоке. */

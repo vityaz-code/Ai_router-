@@ -169,6 +169,12 @@ check "объяснение без Gemini: [UNVERIFIED]" '"status":"animation".*
   "$(study study languages/feed/animation -d '{"language":"es"}')"
 check "лента: объяснение есть, TikTok выключен" '"type":"animation_spec".*"tiktok":\{"status":"disabled"' "$(study study languages/feed/es)"
 check "у карточки есть навык" '"skill_id":"es\.[a-z_]+","target_tier":[1-5]' "$(study study languages/feed/es)"
+check "лента пробелов: вид пробела у карточки" '"gap":"(unverified_only|fragile)"' "$(study study languages/feed/es/gaps)"
+check "вуз выбран, требования не сверены" '"selected":"epfl_bachelor".*"verification":"\[UNVERIFIED\]","reason":"not_checked"' \
+  "$(study study portrait/target -d '{"target":"epfl_bachelor"}')"
+check "портрет: непроверенный испанский" '"language":"es".*"gap":"unverified_only"' "$(study study portrait)"
+check "daily к портрету: 403" 'HTTP/1.1 403' "$(study daily portrait)"
+check "coding к портрету: 403" 'HTTP/1.1 403' "$(study coding portrait/target -d '{"target":null}')"
 check "coding к навыкам: 403" 'HTTP/1.1 403' "$(study coding languages)"
 if [ "$BEFORE" = "$(dc exec -T router-study sh -c "$SCHOOL")" ]; then
   echo "ok    язык не изменил школьные данные"; else echo "FAIL  язык изменил школьные данные"; FAILED=1; fi

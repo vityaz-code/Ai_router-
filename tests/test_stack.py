@@ -302,6 +302,9 @@ def test_study_api_is_closed_to_other_departments(make_stack):
             {"language": "es", "item": "hay", "step_id": "0" * 12, "answer": "x"},
         ),
         ("GET", "diaries/maths/derivation", None),
+        ("GET", "portrait", None),
+        ("POST", "portrait/target", {"target": "epfl_bachelor"}),
+        ("GET", "languages/feed/es/gaps", None),
         ("GET", "unknown", None),
     ]
     for method, path, body in requests:
@@ -319,7 +322,7 @@ def test_study_api_is_closed_to_other_departments(make_stack):
     for path in ("..%2f..%2finternal%2fquota", "%2e%2e/%2e%2e/internal/quota", "diaries/..%2fx/y",
         "tree/..%2fx", "languages/diaries/de/x", "languages/diaries/es/..%2f..%2fmaths",
         "languages/step/reserve", "languages/feed/de", "languages/feed/es/..%2fx", "languages/feed/de/querer", "languages/feed/animation/reserve",
-        "languages/feed"):  # fmt: skip
+        "languages/feed", "portrait/other", "portrait/target/x", "languages/feed/de/gaps"):  # fmt: skip
         assert stack.client.get(f"/v1/study/{path}", headers=headers).status_code == 404, path
 
 
@@ -380,6 +383,14 @@ def test_languages_and_boss_through_gateway(make_stack, mock, burst):
         for path in ("languages", f"languages/feed/es/{card['item']}"):
             denied = stack.client.get(f"/v1/study/{path}", headers=stack.headers(other))
             assert denied.status_code == 403
+
+    used = stack.quota("study")["used_tokens"]
+    chosen = post("portrait/target", target="epfl_bachelor")
+    shown = stack.client.get("/v1/study/portrait", headers=headers).json()
+    assert shown == chosen and shown["universities"]["selected"] == "epfl_bachelor"
+    practice = stack.client.get("/v1/study/languages/feed/es/gaps", headers=headers).json()
+    assert practice["items"][0]["gap"] == "fragile"
+    assert stack.quota("study")["used_tokens"] == used  # портрет моделей не вызывает
 
     for concept in ("calcul_litteral", "probabilites"):
         mock.set(answer=step)
